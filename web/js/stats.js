@@ -79,11 +79,11 @@
   let eqYear = "ALL";
   let eqMonth = "ALL";
 
-  // Compare tab state (All 31 Combos | Single TF | HTF -> LTF)
+  // Compare tab state (Unified All | Multi-TF | Single TF | HTF -> LTF)
   let cmpMarket = "ALL";
   let cmpCoin = "ALL";
   let cmpTfScope = "ALL"; // "ALL" | "15m" | "1h" | "4h" | "1d" | "1w"
-  let cmpCombos = "all31"; // "all31" | "single" | "mtf"
+  let cmpCombos = "all"; // "all" | "all31" | "single" | "mtf"
   let cmpLimit = 10; // 10 | 25 | 0 (All)
   let cmpFromYear = "ALL";
   let cmpToYear = "ALL";
@@ -966,7 +966,7 @@
 
   function _canUsePrecomputed() {
     return (
-      cmpCombos === "all31" &&
+      (cmpCombos === "all" || cmpCombos === "all31") &&
       cmpMarket === "ALL" &&
       cmpCoin === "ALL" &&
       cmpTfScope === "ALL" &&
@@ -1012,13 +1012,16 @@
     const startBal = Math.max(10, Number(eqStartBal) || 1000);
     const fixRiskUsd = startBal * Math.max(0.001, Math.min(0.2, (Number(eqRiskPct) || 1) / 100));
 
-    // Fast precomputed path for ALL 24 assets x All 31 TF combos (All Time or 2020+)
+    // Fast precomputed path for ALL 24 assets: Unified (Single + 31 Multi-TF + HTF->LTF!) or Multi-TF
     if (_canUsePrecomputed()) {
       const src = (cmpFromYear === "2020") ? tfCombosCache.from2020 : tfCombosCache.allTime;
       const arr = (src && src[overlapMode]) || [];
       const rows = arr.map((r) => {
         const finalFix = startBal + fixRiskUsd * r.totR;
+        const isSingle = r.ntf === 1 || !String(r.tfs).includes("+");
         return {
+          rowKind: isSingle ? "1-TF" : "Multi",
+          rowKindCls: isSingle ? "k-single" : "k-multi",
           setup: r.s,
           setupLabel: SETUP_LABEL[r.s] || r.s,
           tfLabel: r.tfs,
@@ -1042,8 +1045,45 @@
           oosAvgR: r.oosAvgR,
           oosPosA: r.oosPosA,
           precomp: true,
+          openToken: `portfolio|${r.s}|${r.tfs}|${r.e}`,
         };
       });
+      // Merge ALL HTF->LTF strategies right into the SAME leaderboard table when Space === "all"!
+      if (cmpCombos === "all" && cmpFromYear === "ALL" && mtfCache && mtfCache.rows) {
+        for (const r of mtfCache.rows) {
+          const finalFix = startBal + fixRiskUsd * r.totR;
+          const flDd = r.flDdR != null ? r.flDdR : r.balDdR;
+          const flAbs = r.flAbsDdR != null ? r.flAbsDdR : 0;
+          rows.push({
+            rowKind: "HTF→LTF",
+            rowKindCls: "k-mtf",
+            setup: `${r.sig}->${r.trig}`,
+            setupLabel: `${MTF_SIG_LBL[r.sig] || r.sig} → ${MTF_TRIG_LBL[r.trig] || r.trig}`,
+            tfLabel: r.pair.replace("->", "→"),
+            exit: r.exit,
+            exitLabel: MTF_EXIT_LBL[r.exit] || r.exit,
+            n: r.n,
+            wr: r.wr,
+            avgR: r.avgR,
+            pf: r.pf,
+            totalR: r.totR,
+            finalUsd: finalFix,
+            isApproxUsd: true,
+            maxDdR: r.balDdR,
+            flDdR: flDd,
+            flAbsDdR: flAbs,
+            maxDdSort: ddMode === "abs" ? flAbs : flDd,
+            maxOpen: r.maxOpen || 0,
+            rDd: r.flRDd != null ? r.flRDd : r.rDd,
+            posA: r.posA,
+            totA: r.totA,
+            oosAvgR: r.oosAvgR,
+            oosPosA: r.oosPosA,
+            precomp: true,
+            openToken: `mtf|${r.pair}|${r.sig}|${r.trig}|${r.exit}`,
+          });
+        }
+      }
       cmpCacheKey = cacheKey;
       cmpRowsCache = rows;
       return rows;
@@ -1117,10 +1157,14 @@
             ? (isAbsDd ? m.absDdCompPct : m.maxDdCompPct)
             : (eqScale === "fix" ? (isAbsDd ? m.flAbsDdFixUsd : m.flDdFixUsd) : (isAbsDd ? m.flAbsDdR : m.flDdR));
 
+          const tfStr = sub.join("+");
+          const isSingle = sub.length === 1;
           rows.push({
+            rowKind: isSingle ? "1-TF" : "Multi",
+            rowKindCls: isSingle ? "k-single" : "k-multi",
             setup,
             setupLabel: SETUP_LABEL[setup] || setup,
-            tfLabel: sub.join("+"),
+            tfLabel: tfStr,
             exit: exitMode,
             exitLabel: EXIT_LABEL[exitMode] || exitMode,
             n: m.n,
@@ -1147,6 +1191,7 @@
             totA: bySym.size,
             oosAvgR: oosN ? oosSum / oosN : null,
             precomp: false,
+            openToken: `portfolio|${setup}|${tfStr}|${exitMode}`,
           });
         }
       }
@@ -1175,7 +1220,8 @@
       .map(([k, lbl]) => `<button type="button" class="rs-chip ${cmpTfScope === k ? "active" : ""}" data-cmp-tf="${k}">${lbl}</button>`)
       .join("");
     const comboBtns = [
-      ["all31", "All 31 Combos"],
+      ["all", "All (Unified)"],
+      ["all31", "Multi-TF (31)"],
       ["single", "Single TF"],
       ["mtf", "HTF → LTF"],
     ].map(([k, lbl]) => `<button type="button" class="rs-chip ${cmpCombos === k ? "active" : ""}" data-cmp-combos="${k}">${lbl}</button>`).join("");
@@ -1306,8 +1352,8 @@
       const oosTxt = r.oosAvgR == null ? "—" : `${fmtSign(r.oosAvgR, 3)}R`;
       const oosCls = r.oosAvgR == null ? "rs-muted" : (r.oosAvgR >= 0 ? "up" : "down");
       return `
-        <tr class="eq-year-row" data-cmp-open="${r.setup}|${r.tfLabel}|${r.exit}" title="Open this exact TF combo in Equity Curve">
-          <td class="cmp-td-left">${rankBadge}<strong>${r.setupLabel}</strong></td>
+        <tr class="eq-year-row" data-cmp-open="${r.openToken || `portfolio|${r.setup}|${r.tfLabel}|${r.exit}`}" title="Open this exact strategy in Equity Curve">
+          <td class="cmp-td-left">${rankBadge}<span class="cmp-kind-pill ${r.rowKindCls || "k-single"}">${r.rowKind || "1-TF"}</span><strong>${r.setupLabel}</strong></td>
           <td class="cmp-td-left"><span class="cmp-tf-pill">${r.tfLabel}</span></td>
           <td class="cmp-td-left rs-muted">${r.exitLabel}</td>
           <td class="mono">${r.n.toLocaleString()}</td>
@@ -1517,7 +1563,8 @@
         <div class="eq-ctrl-row">
           <span class="eq-ctrl-lbl">Space</span>
           <div class="rs-sym-group">
-            <button type="button" class="rs-chip" data-cmp-combos="all31">All 31 Combos</button>
+            <button type="button" class="rs-chip" data-cmp-combos="all">All (Unified)</button>
+            <button type="button" class="rs-chip" data-cmp-combos="all31">Multi-TF (31)</button>
             <button type="button" class="rs-chip" data-cmp-combos="single">Single TF</button>
             <button type="button" class="rs-chip active" data-cmp-combos="mtf">HTF → LTF</button>
           </div>
@@ -1809,7 +1856,23 @@
     });
     container.querySelectorAll("[data-cmp-open]").forEach((tr) => {
       tr.addEventListener("click", async () => {
-        const [setup, tfStr, exit] = tr.getAttribute("data-cmp-open").split("|");
+        const parts = tr.getAttribute("data-cmp-open").split("|");
+        if (parts[0] === "mtf") {
+          const [, pair, sig, trig, exit] = parts;
+          eqMode = "mtf";
+          eqMtfPair = pair;
+          eqMtfSig = sig;
+          eqMtfTrig = trig;
+          eqMtfExit = exit;
+          eqMarket = "ALL";
+          eqCoin = "ALL";
+          eqYear = "ALL";
+          eqMonth = "ALL";
+          activeTab = "equity";
+          await ensureMtfEquity(container, false);
+          return;
+        }
+        const [, setup, tfStr, exit] = parts[0] === "portfolio" ? parts : ["portfolio", ...parts];
         const tfs = tfStr.split("+").filter((t) => NATIVE_TFS.includes(t));
         eqMode = "portfolio";
         eqMarket = cmpMarket;
@@ -1909,7 +1972,7 @@
       return;
     }
     const wantPrecomp = (
-      cmpCombos === "all31" &&
+      (cmpCombos === "all" || cmpCombos === "all31") &&
       cmpMarket === "ALL" &&
       cmpCoin === "ALL" &&
       cmpTfScope === "ALL" &&
@@ -1919,9 +1982,15 @@
     try {
       if (wantPrecomp) {
         if (force || !tfCombosCache) {
-          cmpLoadingMsg = "Loading 930 TF-combination summary…";
+          cmpLoadingMsg = "Loading unified strategy leaderboard (1-TF + Multi-TF + HTF→LTF)…";
           renderCompare(container);
           tfCombosCache = await App.api.getTfCombos();
+          cmpCacheKey = "";
+        }
+        if (cmpCombos === "all" && (force || !mtfCache)) {
+          cmpLoadingMsg = "Merging HTF→LTF strategies into unified table…";
+          renderCompare(container);
+          mtfCache = await App.api.getMtfSweep();
           cmpCacheKey = "";
         }
         cmpLoadingMsg = "";

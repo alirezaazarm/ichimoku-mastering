@@ -1565,6 +1565,19 @@ html, body {
 .cmp-rank-1 { color: #fbbf24; background: rgba(251, 191, 36, 0.14); border: 1px solid rgba(251, 191, 36, 0.35); }
 .cmp-rank-2 { color: #e5e7eb; background: rgba(229, 231, 235, 0.12); border: 1px solid rgba(229, 231, 235, 0.3); }
 .cmp-rank-3 { color: #fb923c; background: rgba(251, 146, 60, 0.12); border: 1px solid rgba(251, 146, 60, 0.3); }
+.cmp-kind-pill {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  vertical-align: middle;
+}
+.cmp-kind-pill.k-single { color: #9ca3af; background: rgba(156, 163, 175, 0.12); border: 1px solid rgba(156, 163, 175, 0.28); }
+.cmp-kind-pill.k-multi { color: #60a5fa; background: rgba(96, 165, 250, 0.12); border: 1px solid rgba(96, 165, 250, 0.3); }
+.cmp-kind-pill.k-mtf { color: #34d399; background: rgba(52, 211, 153, 0.12); border: 1px solid rgba(52, 211, 153, 0.35); }
 .cmp-tf-pill {
   display: inline-block;
   padding: 1px 6px;
