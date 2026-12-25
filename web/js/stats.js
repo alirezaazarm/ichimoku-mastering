@@ -62,6 +62,7 @@
   let eqStartBal = 1000;
   let eqRiskPct = 1; // 0.5 | 1 | 2
   let eqScale = "comp"; // "comp" | "fix" | "r"
+  let ddMode = "abs"; // "abs" (vs Start $) | "rel" (Peak-to-Trough)
   let overlapMode = "per_symbol"; // "per_symbol" (1/Pair) | "per_tf" (Per TF)
 
   // Equity tab state (multi-select native TFs!)
@@ -156,8 +157,9 @@
     const fixRiskUsd = startBal * riskFrac;
 
     let cumR = 0, peakR = 0, maxDdR = 0;
-    let eqComp = startBal, peakComp = startBal, maxDdCompPct = 0, maxDdCompUsd = 0;
-    let eqFix = startBal, peakFix = startBal, maxDdFixPct = 0, maxDdFixUsd = 0;
+    let eqComp = startBal, peakComp = startBal, maxDdCompPct = 0, maxDdCompUsd = 0, minEqComp = startBal;
+    let eqFix = startBal, peakFix = startBal, maxDdFixPct = 0, maxDdFixUsd = 0, minEqFix = startBal;
+    let minCumR = 0;
     let wins = 0, posSum = 0, negSum = 0;
     let blown = false;
     const pts = [];
@@ -169,45 +171,58 @@
 
       cumR += r;
       if (cumR > peakR) peakR = cumR;
+      if (cumR < minCumR) minCumR = cumR;
       const ddR = cumR - peakR;
       if (ddR < maxDdR) maxDdR = ddR;
+      const absDdR = Math.min(0, cumR);
 
       if (!blown) {
         eqComp = eqComp * (1 + riskFrac * r);
         if (eqComp <= 1) { eqComp = 0; blown = true; }
       }
       if (eqComp > peakComp) peakComp = eqComp;
+      if (eqComp < minEqComp) minEqComp = eqComp;
       const ddCompUsd = eqComp - peakComp;
       const ddCompPct = peakComp > 0 ? (ddCompUsd / peakComp) * 100 : -100;
       if (ddCompPct < maxDdCompPct) maxDdCompPct = ddCompPct;
       if (ddCompUsd < maxDdCompUsd) maxDdCompUsd = ddCompUsd;
+      const absDdCompUsd = Math.min(0, eqComp - startBal);
+      const absDdCompPct = (absDdCompUsd / startBal) * 100;
 
       eqFix = startBal + fixRiskUsd * cumR;
       if (eqFix > peakFix) peakFix = eqFix;
+      if (eqFix < minEqFix) minEqFix = eqFix;
       const ddFixUsd = eqFix - peakFix;
       const ddFixPct = peakFix > 0 ? (ddFixUsd / peakFix) * 100 : -100;
       if (ddFixUsd < maxDdFixUsd) maxDdFixUsd = ddFixUsd;
       if (ddFixPct < maxDdFixPct) maxDdFixPct = ddFixPct;
+      const absDdFixUsd = Math.min(0, eqFix - startBal);
+      const absDdFixPct = (absDdFixUsd / startBal) * 100;
 
       pts.push({
         ...tr,
-        cumR, ddR,
-        eqComp, ddCompPct, ddCompUsd,
-        eqFix, ddFixUsd, ddFixPct,
+        cumR, ddR, absDdR,
+        eqComp, ddCompPct, ddCompUsd, absDdCompUsd, absDdCompPct,
+        eqFix, ddFixUsd, ddFixPct, absDdFixUsd, absDdFixPct,
       });
     }
 
     const n = trades.length;
     const rDd = maxDdR < -1e-6 ? cumR / Math.abs(maxDdR) : (cumR > 0 ? 999 : 0);
+    const absDdCompUsd = Math.min(0, minEqComp - startBal);
+    const absDdCompPct = (absDdCompUsd / startBal) * 100;
+    const absDdFixUsd = Math.min(0, minEqFix - startBal);
+    const absDdFixPct = (absDdFixUsd / startBal) * 100;
+    const absDdR = Math.min(0, minCumR);
     return {
       pts, n, wins, wr: n ? (100 * wins) / n : 0,
       pf: negSum > 1e-9 ? posSum / negSum : (posSum > 0 ? 99 : 0),
-      totalR: cumR, avgR: n ? cumR / n : 0, maxDdR, rDd,
+      totalR: cumR, avgR: n ? cumR / n : 0, maxDdR, absDdR, rDd,
       startBal, fixRiskUsd, blown,
       finalComp: eqComp, retCompPct: ((eqComp - startBal) / startBal) * 100,
-      maxDdCompPct, maxDdCompUsd,
+      maxDdCompPct, maxDdCompUsd, absDdCompUsd, absDdCompPct,
       finalFix: eqFix, retFixPct: ((eqFix - startBal) / startBal) * 100,
-      maxDdFixPct, maxDdFixUsd,
+      maxDdFixPct, maxDdFixUsd, absDdFixUsd, absDdFixPct,
     };
   }
 
@@ -325,9 +340,9 @@
   }
 
   function _ddVal(p) {
-    if (eqScale === "comp") return p.ddCompPct;
-    if (eqScale === "fix") return p.ddFixUsd;
-    return p.ddR;
+    if (eqScale === "comp") return ddMode === "abs" ? p.absDdCompPct : p.ddCompPct;
+    if (eqScale === "fix") return ddMode === "abs" ? p.absDdFixUsd : p.ddFixUsd;
+    return ddMode === "abs" ? p.absDdR : p.ddR;
   }
 
   function buildEquitySvg(stats) {
@@ -409,9 +424,17 @@
     const minDd = Math.min(eqScale === "comp" ? -5 : (eqScale === "fix" ? -Math.max(20, stats.fixRiskUsd * 2) : -2), ...dds);
     const ddY = (v) => 8 + (v / minDd) * (DD_H - 18);
     const ddArea = `M${xOf(pts[0].exT).toFixed(1)},8 ${pts.map((p) => `L${xOf(p.exT).toFixed(1)},${ddY(_ddVal(p)).toFixed(1)}`).join(" ")} L${xOf(pts[pts.length - 1].exT).toFixed(1)},8 Z`;
-    const ddMaxTxt = eqScale === "comp"
-      ? `max ${stats.maxDdCompPct.toFixed(1)}%`
-      : (eqScale === "fix" ? `max ${fmtUsd(stats.maxDdFixUsd)} (${stats.maxDdFixPct.toFixed(1)}%)` : `max ${stats.maxDdR.toFixed(1)}R`);
+    const ddMaxTxt = ddMode === "abs"
+      ? (eqScale === "comp"
+        ? `abs vs ${fmtUsd(stats.startBal)}: ${stats.absDdCompPct.toFixed(1)}% (${fmtUsd(stats.absDdCompUsd)})`
+        : (eqScale === "fix"
+          ? `abs vs ${fmtUsd(stats.startBal)}: ${fmtUsd(stats.absDdFixUsd)} (${stats.absDdFixPct.toFixed(1)}%)`
+          : `abs vs 0R: ${stats.absDdR.toFixed(1)}R`))
+      : (eqScale === "comp"
+        ? `peak-to-trough max ${stats.maxDdCompPct.toFixed(1)}%`
+        : (eqScale === "fix"
+          ? `peak-to-trough max ${fmtUsd(stats.maxDdFixUsd)} (${stats.maxDdFixPct.toFixed(1)}%)`
+          : `peak-to-trough max ${stats.maxDdR.toFixed(1)}R`));
     const ddAxisTxt = eqScale === "comp"
       ? `${minDd.toFixed(0)}%`
       : (eqScale === "fix" ? fmtUsdAxis(minDd) : `${minDd.toFixed(0)}R`);
@@ -463,6 +486,11 @@
         <button type="button" class="rs-chip ${eqScale === "comp" ? "active" : ""}" data-eq-scale="comp">$ Comp</button>
         <button type="button" class="rs-chip ${eqScale === "fix" ? "active" : ""}" data-eq-scale="fix">$ Fixed</button>
         <button type="button" class="rs-chip ${eqScale === "r" ? "active" : ""}" data-eq-scale="r">Cum R</button>
+      </div>
+      <span class="eq-ctrl-lbl eq-spacer">DD</span>
+      <div class="rs-sym-group">
+        <button type="button" class="rs-chip ${ddMode === "abs" ? "active" : ""}" data-dd-mode="abs" title="Absolute Drawdown below initial balance (MT4/MT5 / Prop style)">vs Start $</button>
+        <button type="button" class="rs-chip ${ddMode === "rel" ? "active" : ""}" data-dd-mode="rel" title="Relative Peak-to-Trough Drawdown">Peak→Low</button>
       </div>
     `;
   }
@@ -533,17 +561,17 @@
       if (eqScale === "comp") {
         totVal = `${fmtUsd(y.finalComp)} (${y.retCompPct >= 0 ? "+" : ""}${y.retCompPct.toFixed(0)}%)`;
         moVal = `${y.avgMoCompPct >= 0 ? "+" : ""}${y.avgMoCompPct.toFixed(2)}%`;
-        ddVal = `${y.maxDdCompPct.toFixed(1)}%`;
+        ddVal = ddMode === "abs" ? `${y.absDdCompPct.toFixed(1)}% (${fmtUsd(y.absDdCompUsd)})` : `${y.maxDdCompPct.toFixed(1)}%`;
         isPos = y.retCompPct >= 0;
       } else if (eqScale === "fix") {
         totVal = `${fmtUsd(y.finalFix)} (${fmtUsd(y.finalFix - y.startBal, true)})`;
         moVal = `${fmtUsd(y.avgMoFixUsd, true)}/mo`;
-        ddVal = `${fmtUsd(y.maxDdFixUsd)}`;
+        ddVal = ddMode === "abs" ? `${fmtUsd(y.absDdFixUsd)}` : `${fmtUsd(y.maxDdFixUsd)}`;
         isPos = y.finalFix >= y.startBal;
       } else {
         totVal = `${y.totalR >= 0 ? "+" : ""}${y.totalR.toFixed(1)}R`;
         moVal = `${y.avgMoR >= 0 ? "+" : ""}${y.avgMoR.toFixed(2)}R`;
-        ddVal = `${y.maxDdR.toFixed(1)}R`;
+        ddVal = ddMode === "abs" ? `${y.absDdR.toFixed(1)}R` : `${y.maxDdR.toFixed(1)}R`;
         isPos = y.totalR >= 0;
       }
       const cls = isPos ? "up" : "down";
@@ -568,21 +596,21 @@
         </div>
         <div class="rs-table-scroll">
           <table class="rs-table rs-clickable">
-            <thead><tr><th>Month</th><th>Trades</th><th>Win%</th><th>PnL / Return</th><th>Max DD</th></tr></thead>
+            <thead><tr><th>Month</th><th>Trades</th><th>Win%</th><th>PnL / Return</th><th>${ddMode === "abs" ? "Abs DD" : "Max DD"}</th></tr></thead>
             <tbody>
               ${stats.monthlyRows.map((m) => {
                 let rv, dv, isPos;
                 if (eqScale === "comp") {
                   rv = `${m.retCompPct >= 0 ? "+" : ""}${m.retCompPct.toFixed(1)}% (${fmtUsd(m.finalComp - m.startBal, true)})`;
-                  dv = `${m.maxDdCompPct.toFixed(1)}%`;
+                  dv = ddMode === "abs" ? `${m.absDdCompPct.toFixed(1)}%` : `${m.maxDdCompPct.toFixed(1)}%`;
                   isPos = m.retCompPct >= 0;
                 } else if (eqScale === "fix") {
                   rv = `${fmtUsd(m.finalFix - m.startBal, true)} (${m.totalR >= 0 ? "+" : ""}${m.totalR.toFixed(1)}R)`;
-                  dv = `${fmtUsd(m.maxDdFixUsd)}`;
+                  dv = ddMode === "abs" ? `${fmtUsd(m.absDdFixUsd)}` : `${fmtUsd(m.maxDdFixUsd)}`;
                   isPos = m.finalFix >= m.startBal;
                 } else {
                   rv = `${m.totalR >= 0 ? "+" : ""}${m.totalR.toFixed(2)}R`;
-                  dv = `${m.maxDdR.toFixed(1)}R`;
+                  dv = ddMode === "abs" ? `${m.absDdR.toFixed(1)}R` : `${m.maxDdR.toFixed(1)}R`;
                   isPos = m.totalR >= 0;
                 }
                 const ac = eqMonth === String(m.month) ? " active" : "";
@@ -594,16 +622,20 @@
       </div>
     ` : "";
 
-    let kpiTitle, kpiVal, kpiSub, kpiPos, moValTxt, ddValTxt, ddSubTxt, yrModeLbl;
+    let kpiTitle, kpiVal, kpiSub, kpiPos, moValTxt, ddLbl, ddValTxt, ddSubTxt, yrModeLbl;
     const startTag = fmtUsd(stats.startBal);
+    const isAbs = ddMode === "abs";
     if (eqScale === "comp") {
       kpiTitle = `Final Equity (${startTag}, ${eqRiskPct}% Comp) · ${periodLabel}`;
       kpiVal = `${fmtUsd(stats.finalComp)} <span class="rs-kpi-inline">(${stats.retCompPct >= 0 ? "+" : ""}${stats.retCompPct.toFixed(0)}%)</span>`;
       kpiSub = `Fixed $${Math.round(stats.fixRiskUsd)}/R: ${fmtUsd(stats.finalFix)} · avg ${fmtSign(stats.avgR, 3)}R`;
       kpiPos = stats.finalComp >= stats.startBal;
       moValTxt = `${stats.avgMoCompPct >= 0 ? "+" : ""}${stats.avgMoCompPct.toFixed(2)}% / mo`;
-      ddValTxt = `${stats.maxDdCompPct.toFixed(1)}%`;
-      ddSubTxt = `peak-to-trough (${fmtUsd(stats.maxDdCompUsd)})`;
+      ddLbl = isAbs ? `Abs DD (vs ${startTag})` : "Max DD (Peak→Low)";
+      ddValTxt = isAbs ? `${stats.absDdCompPct.toFixed(1)}%` : `${stats.maxDdCompPct.toFixed(1)}%`;
+      ddSubTxt = isAbs
+        ? `${fmtUsd(stats.absDdCompUsd)} below start · Peak→Low ${stats.maxDdCompPct.toFixed(1)}%`
+        : `Abs vs ${startTag}: ${stats.absDdCompPct.toFixed(1)}% (${fmtUsd(stats.absDdCompUsd)})`;
       yrModeLbl = `${eqRiskPct}% Comp · standalone ${startTag}/yr`;
     } else if (eqScale === "fix") {
       kpiTitle = `Final Equity (${startTag}, $${Math.round(stats.fixRiskUsd)}/R Fixed) · ${periodLabel}`;
@@ -611,8 +643,11 @@
       kpiSub = `${stats.totalR >= 0 ? "+" : ""}${stats.totalR.toFixed(1)}R · avg ${fmtSign(stats.avgR, 3)}R / trade`;
       kpiPos = stats.finalFix >= stats.startBal;
       moValTxt = `${fmtUsd(stats.avgMoFixUsd, true)} / mo`;
-      ddValTxt = `${fmtUsd(stats.maxDdFixUsd)}`;
-      ddSubTxt = `${stats.maxDdFixPct.toFixed(1)}% from peak · ${stats.maxDdR.toFixed(1)}R`;
+      ddLbl = isAbs ? `Abs DD (vs ${startTag})` : "Max DD (Peak→Low)";
+      ddValTxt = isAbs ? `${fmtUsd(stats.absDdFixUsd)}` : `${fmtUsd(stats.maxDdFixUsd)}`;
+      ddSubTxt = isAbs
+        ? `${stats.absDdFixPct.toFixed(1)}% below start · Peak→Low ${fmtUsd(stats.maxDdFixUsd)}`
+        : `Abs vs ${startTag}: ${fmtUsd(stats.absDdFixUsd)} (${stats.absDdFixPct.toFixed(1)}%)`;
       yrModeLbl = `Fixed $${Math.round(stats.fixRiskUsd)}/R · standalone ${startTag}/yr`;
     } else {
       kpiTitle = `Total Return · ${periodLabel}`;
@@ -620,8 +655,11 @@
       kpiSub = `Fixed ${startTag}: ${fmtUsd(stats.finalFix)} · avg ${fmtSign(stats.avgR, 3)}R`;
       kpiPos = stats.totalR >= 0;
       moValTxt = `${stats.avgMoR >= 0 ? "+" : ""}${stats.avgMoR.toFixed(2)}R / mo`;
-      ddValTxt = `${stats.maxDdR.toFixed(1)}R`;
-      ddSubTxt = `R/DD: ${stats.rDd.toFixed(1)}x`;
+      ddLbl = isAbs ? "Abs DD (vs 0R)" : "Max DD (Peak→Low)";
+      ddValTxt = isAbs ? `${stats.absDdR.toFixed(1)}R` : `${stats.maxDdR.toFixed(1)}R`;
+      ddSubTxt = isAbs
+        ? `Peak→Low: ${stats.maxDdR.toFixed(1)}R · R/DD ${stats.rDd.toFixed(1)}x`
+        : `Abs vs 0R: ${stats.absDdR.toFixed(1)}R · R/DD ${stats.rDd.toFixed(1)}x`;
       yrModeLbl = "Cum R";
     }
 
@@ -667,7 +705,7 @@
           <div class="rs-kpi-s">over ${stats.totalMonths} active mo</div>
         </div>
         <div class="rs-kpi">
-          <div class="rs-kpi-k">Max Drawdown</div>
+          <div class="rs-kpi-k">${ddLbl}</div>
           <div class="rs-kpi-v down">${ddValTxt}</div>
           <div class="rs-kpi-s">${ddSubTxt}</div>
         </div>
@@ -694,7 +732,7 @@
         </div>
         <div class="rs-table-scroll">
           <table class="rs-table rs-clickable">
-            <thead><tr><th>Year</th><th>Trades</th><th>Win%</th><th>Avg / Mo</th><th>Total</th><th>Max DD</th></tr></thead>
+            <thead><tr><th>Year</th><th>Trades</th><th>Win%</th><th>Avg / Mo</th><th>Total</th><th>${ddMode === "abs" ? "Abs DD" : "Max DD"}</th></tr></thead>
             <tbody>${yearlyHtml || `<tr><td colspan="6" class="rs-muted" style="text-align:center">No trades match this filter.</td></tr>`}</tbody>
           </table>
         </div>
@@ -739,9 +777,9 @@
         dot.setAttribute("cy", py.toFixed(1));
         tip.classList.remove("hidden");
         let valTxt;
-        if (eqScale === "comp") valTxt = `${fmtUsd(p.eqComp)} (DD ${p.ddCompPct.toFixed(1)}%)`;
-        else if (eqScale === "fix") valTxt = `${fmtUsd(p.eqFix)} (DD ${fmtUsd(p.ddFixUsd)})`;
-        else valTxt = `${p.cumR >= 0 ? "+" : ""}${p.cumR.toFixed(2)}R (DD ${p.ddR.toFixed(1)}R)`;
+        if (eqScale === "comp") valTxt = `${fmtUsd(p.eqComp)} (${ddMode === "abs" ? `Abs DD ${p.absDdCompPct.toFixed(1)}%` : `DD ${p.ddCompPct.toFixed(1)}%`})`;
+        else if (eqScale === "fix") valTxt = `${fmtUsd(p.eqFix)} (${ddMode === "abs" ? `Abs DD ${fmtUsd(p.absDdFixUsd)}` : `DD ${fmtUsd(p.ddFixUsd)}`})`;
+        else valTxt = `${p.cumR >= 0 ? "+" : ""}${p.cumR.toFixed(2)}R (${ddMode === "abs" ? `Abs DD ${p.absDdR.toFixed(1)}R` : `DD ${p.ddR.toFixed(1)}R`})`;
         tip.innerHTML = `<strong>${fmtDate(p.exT)}</strong> · ${shortSym(p.sym)} <span class="rs-muted">${p.tf}</span><br/>${p.isLong ? "LONG" : "SHORT"} ${SETUP_SHORT[p.kind] || p.kind} · <span class="${p.r > 0 ? "up" : "down"}">${fmtSign(p.r, 2)}R</span><br/>${valTxt}`;
         const leftPct = Math.min(70, Math.max(4, ((clientX - rect.left) / rect.width) * 100));
         tip.style.left = `${leftPct}%`;
@@ -905,7 +943,10 @@
           let posA = 0;
           bySym.forEach((v) => { if (v > 0) posA++; });
           const finalUsd = eqScale === "fix" ? m.finalFix : m.finalComp;
-          const maxDdSort = eqScale === "comp" ? m.maxDdCompPct : (eqScale === "fix" ? m.maxDdFixUsd : m.maxDdR);
+          const isAbsDd = ddMode === "abs";
+          const maxDdSort = eqScale === "comp"
+            ? (isAbsDd ? m.absDdCompPct : m.maxDdCompPct)
+            : (eqScale === "fix" ? (isAbsDd ? m.absDdFixUsd : m.maxDdFixUsd) : (isAbsDd ? m.absDdR : m.maxDdR));
 
           rows.push({
             setup,
@@ -921,8 +962,11 @@
             finalUsd,
             isApproxUsd: false,
             maxDdR: m.maxDdR,
+            absDdR: m.absDdR,
             maxDdCompPct: m.maxDdCompPct,
+            absDdCompPct: m.absDdCompPct,
             maxDdFixUsd: m.maxDdFixUsd,
+            absDdFixUsd: m.absDdFixUsd,
             maxDdSort,
             rDd: m.rDd,
             posA,
@@ -1053,7 +1097,7 @@
       ["pf", "PF", "right"],
       ["totalR", "Total R", "right"],
       ["finalUsd", isPrecomp ? `Fixed (${fmtUsd(eqStartBal)})` : `Final (${fmtUsd(eqStartBal)})`, "right"],
-      ["maxDdSort", "Max DD", "right"],
+      ["maxDdSort", isPrecomp ? "Peak DD" : (ddMode === "abs" ? "Abs DD" : "Peak DD"), "right"],
       ["rDd", "R/DD", "right"],
       ["posA", "Pos", "center"],
       ["oosAvgR", "OOS 24+", "right"],
@@ -1069,7 +1113,11 @@
       const usdCls = r.finalUsd >= eqStartBal ? "up" : "down";
       const ddTxt = r.precomp
         ? `${r.maxDdR.toFixed(1)}R`
-        : (eqScale === "comp" ? `${r.maxDdCompPct.toFixed(1)}%` : (eqScale === "fix" ? `${fmtUsd(r.maxDdFixUsd)}` : `${r.maxDdR.toFixed(1)}R`));
+        : (eqScale === "comp"
+          ? `${(ddMode === "abs" ? r.absDdCompPct : r.maxDdCompPct).toFixed(1)}%`
+          : (eqScale === "fix"
+            ? `${fmtUsd(ddMode === "abs" ? r.absDdFixUsd : r.maxDdFixUsd)}`
+            : `${(ddMode === "abs" ? r.absDdR : r.maxDdR).toFixed(1)}R`));
       const rankBadge = idx < 3 && cmpSortDir === "desc" && !["setupLabel", "exitLabel", "tfLabel"].includes(cmpSortKey)
         ? `<span class="cmp-rank cmp-rank-${idx + 1}">${idx + 1}</span>`
         : `<span class="cmp-rank">${idx + 1}</span>`;
@@ -1182,6 +1230,13 @@
     container.querySelectorAll("[data-eq-scale]").forEach((btn) => {
       btn.addEventListener("click", () => {
         eqScale = btn.getAttribute("data-eq-scale");
+        cmpCacheKey = "";
+        renderActive(container);
+      });
+    });
+    container.querySelectorAll("[data-dd-mode]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        ddMode = btn.getAttribute("data-dd-mode");
         cmpCacheKey = "";
         renderActive(container);
       });
