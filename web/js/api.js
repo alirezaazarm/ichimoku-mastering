@@ -59,7 +59,7 @@
     getPhase2: () => fetchJson("/api/ichimoku/phase2"),
     getPhase25: () => fetchJson("/api/ichimoku/phase25"),
     getResearch: () => fetchJson("/api/ichimoku/research"),
-    getEquity: () => fetchJson("/api/ichimoku/equity"),
+    getEquity: (tf = "4h") => fetchJson(`/api/ichimoku/equity?tf=${encodeURIComponent(tf)}`),
     getPositions: ({ market, source, symbol, tf, exitMode = "kumo_trail", objFilter = "all", sniperOnly = true, minLen = 10, tolAtr = 0 }) => {
       const q = new URLSearchParams({
         market, source, symbol, tf,

@@ -10,12 +10,17 @@
   let eqCoin = "ALL";
   let eqSetup = "kumobo_base"; // "kumobo_base" | "kumobo_mid" | "futsqueeze" | "futtwist" | "combined" | "proj_tips" | "bermuda" | "flats"
   let eqExit = "kumo_trail"; // "kumo_trail" | "kijun_trail" | "fixed_1_2"
-  let eqTf = "4h"; // "4h" | "4h+1d"
+  let eqTf = "4h"; // "15m" | "1h" | "4h" | "1d" | "1w" | "4h+1d"
   let eqScale = "r"; // "r" | "comp"
+  let eqYear = "ALL"; // "ALL" | "2026" | ...
+  let eqMonth = "ALL"; // "ALL" | "1".."12"
 
+  const eqCache = {}; // tf -> payload
   let eqData = null;
   let eqError = null;
   let eqLoading = false;
+
+  const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
   let data = null;
   let loadError = null;
@@ -49,8 +54,37 @@
     `;
   }
 
+  function _calcMetrics(trades) {
+    let cumR = 0, peakR = 0, maxDdR = 0;
+    let eq = 1000, peakEq = 1000, maxDdPct = 0;
+    let wins = 0, posSum = 0, negSum = 0;
+    const pts = [];
+    for (let i = 0; i < trades.length; i++) {
+      const tr = trades[i];
+      const r = tr.r;
+      if (r > 0) { wins++; posSum += r; } else { negSum += -r; }
+      cumR += r;
+      if (cumR > peakR) peakR = cumR;
+      const ddR = cumR - peakR;
+      if (ddR < maxDdR) maxDdR = ddR;
+
+      eq = eq * Math.max(0.05, 1 + 0.01 * r);
+      if (eq > peakEq) peakEq = eq;
+      const ddPct = ((eq - peakEq) / peakEq) * 100;
+      if (ddPct < maxDdPct) maxDdPct = ddPct;
+      pts.push({ ...tr, cumR, ddR, eq, ddPct });
+    }
+    const n = trades.length;
+    return {
+      pts, n, wins, wr: n ? (100 * wins) / n : 0,
+      pf: negSum > 1e-9 ? posSum / negSum : 0,
+      totalR: cumR, avgR: n ? cumR / n : 0, maxDdR,
+      finalEq: eq, retPct: ((eq - 1000) / 1000) * 100, maxDdPct,
+    };
+  }
+
   function computeSeries(raw) {
-    const tfs = eqTf === "4h" ? new Set(["4h"]) : new Set(["4h", "1d"]);
+    const tfs = eqTf === "4h+1d" ? new Set(["4h", "1d"]) : new Set([eqTf]);
     const filtered = [];
     for (let i = 0; i < raw.length; i++) {
       const t = raw[i];
@@ -72,63 +106,76 @@
     // Enforce non-overlapping strictly in ENTRY-time order (zero lookahead!)
     filtered.sort((a, b) => a.t - b.t || (a.kind === "bermuda" ? -1 : 1));
     const lastExit = {};
-    const trades = [];
+    const allTrades = [];
     for (let i = 0; i < filtered.length; i++) {
       const tr = filtered[i];
       const key = `${tr.sym}|${tr.tf}`;
       if (tr.t <= (lastExit[key] || -1)) continue;
       lastExit[key] = tr.exT;
-      trades.push(tr);
+      allTrades.push(tr);
     }
-    // Plot realized equity curve in exit-time order
-    trades.sort((a, b) => a.exT - b.exT || a.t - b.t);
+    allTrades.sort((a, b) => a.exT - b.exT || a.t - b.t);
 
-    let cumR = 0;
-    let peakR = 0;
-    let maxDdR = 0;
-    let eq = 1000;
-    let peakEq = 1000;
-    let maxDdPct = 0;
-    let wins = 0;
-    let posSum = 0;
-    let negSum = 0;
-    let modR = 0;
-    let modN = 0;
+    // Collect available years & build yearly breakdown on the FULL asset/setup selection
+    const yearMap = new Map();
+    for (let i = 0; i < allTrades.length; i++) {
+      const tr = allTrades[i];
+      const yr = new Date(tr.t * 1000).getUTCFullYear();
+      if (!yearMap.has(yr)) yearMap.set(yr, []);
+      yearMap.get(yr).push(tr);
+    }
+    const years = Array.from(yearMap.keys()).sort((a, b) => b - a);
+    const minYr = years.length ? years[years.length - 1] : 0;
+    const maxYr = years.length ? years[0] : 0;
+    const yearlyRows = years.map((yr) => {
+      const list = yearMap.get(yr);
+      const m = _calcMetrics(list);
+      // Elapsed active months: 12 for interior years; actual month span for first/last partial year
+      const ms = list.map((tr) => new Date(tr.t * 1000).getUTCMonth());
+      const firstM = Math.min(...ms), lastM = Math.max(...ms);
+      let months = 12;
+      if (yr === minYr && yr === maxYr) months = Math.max(1, lastM - firstM + 1);
+      else if (yr === minYr) months = Math.max(1, 12 - firstM);
+      else if (yr === maxYr) months = Math.max(1, lastM + 1);
+      const avgMoR = m.totalR / months;
+      const avgMoPct = m.finalEq > 0 ? (Math.pow(m.finalEq / 1000, 1 / months) - 1) * 100 : -100;
+      return { year: yr, months, ...m, avgMoR, avgMoPct };
+    });
 
-    const pts = [];
-    for (let i = 0; i < trades.length; i++) {
-      const tr = trades[i];
-      const r = tr.r;
-      if (r > 0) { wins++; posSum += r; } else { negSum += -r; }
-      if (tr.t >= SPLIT_2022) { modR += r; modN++; }
+    // Apply selected Year / Month period filter for Equity Curve & KPIs
+    const trades = allTrades.filter((tr) => {
+      const dt = new Date(tr.t * 1000);
+      if (eqYear !== "ALL" && String(dt.getUTCFullYear()) !== eqYear) return false;
+      if (eqMonth !== "ALL" && String(dt.getUTCMonth() + 1) !== eqMonth) return false;
+      return true;
+    });
 
-      cumR += r;
-      if (cumR > peakR) peakR = cumR;
-      const ddR = cumR - peakR;
-      if (ddR < maxDdR) maxDdR = ddR;
-
-      // 1% fixed fractional compounding risk per trade
-      eq = eq * Math.max(0.05, 1 + 0.01 * r);
-      if (eq > peakEq) peakEq = eq;
-      const ddPct = ((eq - peakEq) / peakEq) * 100;
-      if (ddPct < maxDdPct) maxDdPct = ddPct;
-
-      pts.push({ ...tr, cumR, ddR, eq, ddPct });
+    // Monthly rows when a specific year is selected
+    let monthlyRows = [];
+    if (eqYear !== "ALL" && yearMap.has(Number(eqYear))) {
+      const mMap = new Map();
+      const yList = yearMap.get(Number(eqYear));
+      for (let i = 0; i < yList.length; i++) {
+        const mo = new Date(yList[i].t * 1000).getUTCMonth() + 1;
+        if (!mMap.has(mo)) mMap.set(mo, []);
+        mMap.get(mo).push(yList[i]);
+      }
+      monthlyRows = Array.from(mMap.keys()).sort((a, b) => a - b).map((mo) => ({
+        month: mo, ..._calcMetrics(mMap.get(mo)),
+      }));
     }
 
-    const n = trades.length;
-    return {
-      pts, n,
-      wins, wr: n ? (100 * wins) / n : 0,
-      pf: negSum > 1e-9 ? posSum / negSum : 0,
-      totalR: cumR,
-      avgR: n ? cumR / n : 0,
-      maxDdR,
-      finalEq: eq,
-      retPct: ((eq - 1000) / 1000) * 100,
-      maxDdPct,
-      modR, modN,
-    };
+    const active = _calcMetrics(trades);
+    let totalMonths = 1;
+    if (trades.length) {
+      const d0 = new Date(trades[0].t * 1000);
+      const d1 = new Date(trades[trades.length - 1].t * 1000);
+      totalMonths = Math.max(1, (d1.getUTCFullYear() - d0.getUTCFullYear()) * 12 + (d1.getUTCMonth() - d0.getUTCMonth()) + 1);
+    }
+    const avgMoR = active.totalR / totalMonths;
+    const avgMoPct = active.finalEq > 0 ? (Math.pow(active.finalEq / 1000, 1 / totalMonths) - 1) * 100 : -100;
+
+    return { ...active, years, yearlyRows, monthlyRows, totalMonths, avgMoR, avgMoPct };
   }
 
   function buildEquitySvg(stats) {
@@ -183,15 +230,29 @@
       `;
     }
 
-    // Year axis labels
-    const startYr = new Date(t0 * 1000).getUTCFullYear();
-    const endYr = new Date(t1 * 1000).getUTCFullYear();
-    const stepYr = endYr - startYr > 8 ? 2 : 1;
+    // Smart X-axis labels (Years / Months / Days depending on active zoom!)
     let yrHtml = "";
-    for (let yr = startYr; yr <= endYr; yr += stepYr) {
-      const yts = Date.UTC(yr, 0, 1) / 1000;
-      if (yts < t0 || yts > t1) continue;
-      yrHtml += `<text x="${xOf(yts).toFixed(1)}" y="${H - 6}" text-anchor="middle" fill="#6b7280" font-size="10" font-family="JetBrains Mono,monospace">${yr}</text>`;
+    if (eqYear === "ALL") {
+      const startYr = new Date(t0 * 1000).getUTCFullYear();
+      const endYr = new Date(t1 * 1000).getUTCFullYear();
+      const stepYr = endYr - startYr > 8 ? 2 : 1;
+      for (let yr = startYr; yr <= endYr; yr += stepYr) {
+        const yts = Date.UTC(yr, 0, 1) / 1000;
+        if (yts < t0 || yts > t1) continue;
+        yrHtml += `<text x="${xOf(yts).toFixed(1)}" y="${H - 6}" text-anchor="middle" fill="#6b7280" font-size="10" font-family="JetBrains Mono,monospace">${yr}</text>`;
+      }
+    } else if (eqMonth === "ALL") {
+      const yr = Number(eqYear);
+      for (let mo = 0; mo < 12; mo += 2) {
+        const mts = Date.UTC(yr, mo, 1) / 1000;
+        if (mts < t0 || mts > t1) continue;
+        yrHtml += `<text x="${xOf(mts).toFixed(1)}" y="${H - 6}" text-anchor="middle" fill="#6b7280" font-size="10" font-family="JetBrains Mono,monospace">${MONTH_NAMES[mo]}</text>`;
+      }
+    } else {
+      for (let k = 0; k <= 4; k++) {
+        const ts = t0 + ((t1 - t0) * k) / 4;
+        yrHtml += `<text x="${xOf(ts).toFixed(1)}" y="${H - 6}" text-anchor="middle" fill="#6b7280" font-size="10" font-family="JetBrains Mono,monospace">${fmtDate(ts).slice(5)}</text>`;
+      }
     }
 
     // Drawdown SVG underneath
@@ -276,26 +337,68 @@
     ].map(([k, lbl]) => `<button type="button" class="rs-chip ${eqExit === k ? "active" : ""}" data-eq-exit="${k}">${lbl}</button>`).join("");
 
     const kindLabel = (k) => ({ kumobo_base: "KumoBO*", kumobo_mid: "KumoDD", futsqueeze: "Squeeze", futtwist: "Twist", proj_tips: "Tip", bermuda: "Bermuda", flats: "Flat" }[k] || k);
-    const recentRows = stats.pts.slice(-20).reverse().map((p) => {
-      const cls = p.r > 0 ? "up" : "down";
-      const eqTxt = isComp ? `$${Math.round(p.eq).toLocaleString()}` : `${p.cumR >= 0 ? "+" : ""}${p.cumR.toFixed(1)}R`;
+    const tfBtns = ["15m", "1h", "4h", "1d", "1w", "4h+1d"]
+      .map((tf) => `<button type="button" class="rs-chip ${eqTf === tf ? "active" : ""}" data-eq-tf="${tf}">${tf}</button>`).join("");
+
+    if (eqYear !== "ALL" && !stats.years.includes(Number(eqYear))) {
+      eqYear = "ALL";
+      eqMonth = "ALL";
+    }
+    const yearOpts = `<option value="ALL"${eqYear === "ALL" ? " selected" : ""}>All Years</option>` +
+      stats.years.map((y) => `<option value="${y}"${eqYear === String(y) ? " selected" : ""}>${y}</option>`).join("");
+    const monthOpts = `<option value="ALL"${eqMonth === "ALL" ? " selected" : ""}>All Months</option>` +
+      MONTH_NAMES.map((mn, i) => `<option value="${i + 1}"${eqMonth === String(i + 1) ? " selected" : ""}>${mn}</option>`).join("");
+    const periodLabel = eqYear === "ALL"
+      ? (eqMonth === "ALL" ? "All Time" : `${MONTH_NAMES[Number(eqMonth) - 1]} (all yrs)`)
+      : (eqMonth === "ALL" ? `${eqYear}` : `${MONTH_NAMES[Number(eqMonth) - 1]} ${eqYear}`);
+
+    const yearlyHtml = stats.yearlyRows.map((y) => {
+      const totVal = isComp ? `${y.retPct >= 0 ? "+" : ""}${y.retPct.toFixed(1)}%` : `${y.totalR >= 0 ? "+" : ""}${y.totalR.toFixed(1)}R`;
+      const moVal = isComp ? `${y.avgMoPct >= 0 ? "+" : ""}${y.avgMoPct.toFixed(2)}%` : `${y.avgMoR >= 0 ? "+" : ""}${y.avgMoR.toFixed(2)}R`;
+      const ddVal = isComp ? `${y.maxDdPct.toFixed(1)}%` : `${y.maxDdR.toFixed(1)}R`;
+      const cls = (isComp ? y.retPct : y.totalR) >= 0 ? "up" : "down";
+      const activeCls = eqYear === String(y.year) ? " active" : "";
       return `
-        <tr>
-          <td class="mono">${fmtDate(p.t)}</td>
-          <td class="mono">${p.sym.replace("USD", "").replace("USDT", "")} · ${p.tf}</td>
-          <td>${kindLabel(p.kind)}</td>
-          <td class="${p.isLong ? "up" : "down"}">${p.isLong ? "LONG" : "SHORT"}</td>
-          <td class="mono">${Number(p.ep).toLocaleString("en-US", { maximumFractionDigits: 2 })}</td>
-          <td class="mono">${Number(p.exP).toLocaleString("en-US", { maximumFractionDigits: 2 })}</td>
-          <td class="${cls}"><strong>${fmtSign(p.r, 2)}R</strong></td>
-          <td class="mono">${eqTxt}</td>
+        <tr class="eq-year-row${activeCls}" data-eq-yr-row="${y.year}" title="Click to filter curve to ${y.year}">
+          <td class="mono"><strong>${y.year}</strong>${y.months < 12 ? ` <span class="rs-muted">(${y.months}m)</span>` : ""}</td>
+          <td class="mono">${y.n}</td>
+          <td class="mono">${y.wr.toFixed(1)}%</td>
+          <td class="${cls}"><strong>${moVal}</strong></td>
+          <td class="${cls}">${totVal}</td>
+          <td class="down">${ddVal}</td>
         </tr>
       `;
     }).join("");
 
+    const monthlySection = (eqYear !== "ALL" && stats.monthlyRows.length) ? `
+      <div class="rs-panel">
+        <div class="eq-panel-hdr">
+          <div class="rs-panel-title">${eqYear} Monthly Breakdown</div>
+          <span class="eq-panel-hint">Tap a month to zoom</span>
+        </div>
+        <div class="rs-table-scroll">
+          <table class="rs-table rs-clickable">
+            <thead><tr><th>Month</th><th>Trades</th><th>Win%</th><th>Return</th><th>Max DD</th></tr></thead>
+            <tbody>
+              ${stats.monthlyRows.map((m) => {
+                const rv = isComp ? `${m.retPct >= 0 ? "+" : ""}${m.retPct.toFixed(1)}%` : `${m.totalR >= 0 ? "+" : ""}${m.totalR.toFixed(2)}R`;
+                const dv = isComp ? `${m.maxDdPct.toFixed(1)}%` : `${m.maxDdR.toFixed(1)}R`;
+                const cl = (isComp ? m.retPct : m.totalR) >= 0 ? "up" : "down";
+                const ac = eqMonth === String(m.month) ? " active" : "";
+                return `<tr class="eq-year-row${ac}" data-eq-mo-row="${m.month}"><td class="mono"><strong>${MONTH_NAMES[m.month - 1]}</strong></td><td class="mono">${m.n}</td><td class="mono">${m.wr.toFixed(1)}%</td><td class="${cl}"><strong>${rv}</strong></td><td class="down">${dv}</td></tr>`;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    ` : "";
+
     const totalTxt = isComp
       ? `$${Math.round(stats.finalEq).toLocaleString()} <span class="rs-kpi-inline">(${stats.retPct >= 0 ? "+" : ""}${stats.retPct.toFixed(0)}%)</span>`
       : `${stats.totalR >= 0 ? "+" : ""}${stats.totalR.toFixed(1)}R`;
+    const avgMoTxt = isComp
+      ? `${stats.avgMoPct >= 0 ? "+" : ""}${stats.avgMoPct.toFixed(2)}% / mo`
+      : `${stats.avgMoR >= 0 ? "+" : ""}${stats.avgMoR.toFixed(2)}R / mo`;
 
     container.innerHTML = `
       ${headerHtml()}
@@ -303,35 +406,43 @@
       <div class="rs-panel eq-controls-panel">
         <div class="eq-ctrl-row">
           <span class="eq-ctrl-lbl">Market</span>
-          <div class="rs-sym-group">${mktBtns}</div>
+          <div class="rs-sym-group eq-scroll-group">${mktBtns}</div>
         </div>
         <div class="eq-ctrl-row">
           <span class="eq-ctrl-lbl">Asset</span>
-          <div class="rs-sym-group">${coinBtns}</div>
+          <div class="rs-sym-group eq-scroll-group">${coinBtns}</div>
         </div>
         <div class="eq-ctrl-row">
           <span class="eq-ctrl-lbl">Setup</span>
-          <div class="rs-sym-group">${setupBtns}</div>
+          <div class="rs-sym-group eq-scroll-group">${setupBtns}</div>
+        </div>
+        <div class="eq-ctrl-row eq-ctrl-row-wrap">
+          <span class="eq-ctrl-lbl">TF</span>
+          <div class="rs-sym-group eq-scroll-group">${tfBtns}</div>
           <span class="eq-ctrl-lbl eq-spacer">Exit</span>
-          <div class="rs-sym-group">${exitBtns}</div>
-          <span class="eq-ctrl-lbl eq-spacer">TF</span>
-          <div class="rs-sym-group">
-            <button type="button" class="rs-chip ${eqTf === "4h" ? "active" : ""}" data-eq-tf="4h">4h</button>
-            <button type="button" class="rs-chip ${eqTf === "4h+1d" ? "active" : ""}" data-eq-tf="4h+1d">4h+1d</button>
-          </div>
+          <div class="rs-sym-group eq-scroll-group">${exitBtns}</div>
           <span class="eq-ctrl-lbl eq-spacer">Scale</span>
           <div class="rs-sym-group">
             <button type="button" class="rs-chip ${eqScale === "r" ? "active" : ""}" data-eq-scale="r">Cum R</button>
             <button type="button" class="rs-chip ${eqScale === "comp" ? "active" : ""}" data-eq-scale="comp">1% Comp</button>
           </div>
+          <span class="eq-ctrl-lbl eq-spacer">Period</span>
+          <select id="eqYearSel" class="eq-select" aria-label="Year">${yearOpts}</select>
+          <select id="eqMonthSel" class="eq-select" aria-label="Month">${monthOpts}</select>
+          ${(eqYear !== "ALL" || eqMonth !== "ALL") ? `<button type="button" class="eq-reset-btn" id="eqPeriodReset">Reset</button>` : ""}
         </div>
       </div>
 
       <div class="rs-kpi-grid">
         <div class="rs-kpi">
-          <div class="rs-kpi-k">${isComp ? "Final Equity ($1K start)" : "Total Return"}</div>
+          <div class="rs-kpi-k">${isComp ? "Final Equity ($1K)" : "Total Return"} · ${periodLabel}</div>
           <div class="rs-kpi-v ${(isComp ? stats.finalEq >= 1000 : stats.totalR >= 0) ? "up" : "down"}">${totalTxt}</div>
           <div class="rs-kpi-s">avg ${fmtSign(stats.avgR, 3)}R / trade</div>
+        </div>
+        <div class="rs-kpi">
+          <div class="rs-kpi-k">Avg Monthly</div>
+          <div class="rs-kpi-v ${(isComp ? stats.avgMoPct : stats.avgMoR) >= 0 ? "up" : "down"}">${avgMoTxt}</div>
+          <div class="rs-kpi-s">over ${stats.totalMonths} active mo</div>
         </div>
         <div class="rs-kpi">
           <div class="rs-kpi-k">Max Drawdown</div>
@@ -341,28 +452,28 @@
         <div class="rs-kpi">
           <div class="rs-kpi-k">Win Rate / PF</div>
           <div class="rs-kpi-v">${stats.wr.toFixed(1)}% <span class="rs-muted">· ${stats.pf.toFixed(2)}</span></div>
-          <div class="rs-kpi-s">${stats.wins} wins / ${stats.n - stats.wins} losses</div>
+          <div class="rs-kpi-s">${stats.wins}W / ${stats.n - stats.wins}L</div>
         </div>
         <div class="rs-kpi">
-          <div class="rs-kpi-k">Modern ≥2022</div>
-          <div class="rs-kpi-v ${stats.modR >= 0 ? "up" : "down"}">${stats.modR >= 0 ? "+" : ""}${stats.modR.toFixed(1)}R</div>
-          <div class="rs-kpi-s">${stats.modN} trades since 2022</div>
-        </div>
-        <div class="rs-kpi">
-          <div class="rs-kpi-k">Total Trades</div>
+          <div class="rs-kpi-k">Positions Opened</div>
           <div class="rs-kpi-v">${stats.n.toLocaleString()}</div>
-          <div class="rs-kpi-s">Non-overlapping · 0.08% fee</div>
+          <div class="rs-kpi-s">TF: ${eqTf} · ${(stats.n / Math.max(1, stats.totalMonths)).toFixed(1)} / mo</div>
         </div>
       </div>
 
       <div class="rs-panel">${buildEquitySvg(stats)}</div>
 
+      ${monthlySection}
+
       <div class="rs-panel">
-        <div class="rs-panel-title">Last 20 Trades</div>
+        <div class="eq-panel-hdr">
+          <div class="rs-panel-title">Yearly Performance (${isComp ? "1% Comp · standalone/yr" : "Cum R"})</div>
+          <span class="eq-panel-hint">Tap a year to zoom curve</span>
+        </div>
         <div class="rs-table-scroll">
-          <table class="rs-table">
-            <thead><tr><th>Date</th><th>Pair</th><th>Setup</th><th>Side</th><th>Entry</th><th>Exit</th><th>Net R</th><th>${isComp ? "Equity" : "Cum R"}</th></tr></thead>
-            <tbody>${recentRows}</tbody>
+          <table class="rs-table rs-clickable">
+            <thead><tr><th>Year</th><th>Trades</th><th>Win%</th><th>Avg / Mo</th><th>Total</th><th>Max DD</th></tr></thead>
+            <tbody>${yearlyHtml || `<tr><td colspan="6" class="rs-muted" style="text-align:center">No trades match this filter.</td></tr>`}</tbody>
           </table>
         </div>
       </div>
@@ -386,9 +497,9 @@
       const yMin = minY - spanY * 0.06, yMax = maxY + spanY * 0.08;
       const t0 = stats.pts[0].exT, t1 = Math.max(t0 + 86400, stats.pts[stats.pts.length - 1].exT);
 
-      svg.addEventListener("mousemove", (ev) => {
+      const showAtClientX = (clientX) => {
         const rect = svg.getBoundingClientRect();
-        const mx = ((ev.clientX - rect.left) / rect.width) * W;
+        const mx = ((clientX - rect.left) / rect.width) * W;
         const tHover = t0 + Math.max(0, Math.min(1, (mx - padL) / plotW)) * (t1 - t0);
         let best = 0;
         let bd = Infinity;
@@ -405,15 +516,21 @@
         dot.setAttribute("cy", py.toFixed(1));
         tip.classList.remove("hidden");
         const valTxt = isComp ? `$${Math.round(p.eq).toLocaleString()} (DD ${p.ddPct.toFixed(1)}%)` : `${p.cumR >= 0 ? "+" : ""}${p.cumR.toFixed(2)}R (DD ${p.ddR.toFixed(1)}R)`;
-        tip.innerHTML = `<strong>${fmtDate(p.exT)}</strong> · ${p.sym.replace("USD", "").replace("USDT", "")}<br/>${p.isLong ? "LONG" : "SHORT"} ${kindLabel(p.kind)} · <span class="${p.r > 0 ? "up" : "down"}">${fmtSign(p.r, 2)}R</span><br/>${valTxt}`;
-        const leftPct = Math.min(78, Math.max(4, (ev.clientX - rect.left) / rect.width * 100));
+        tip.innerHTML = `<strong>${fmtDate(p.exT)}</strong> · ${p.sym.replace("USDT", "").replace("USD", "")}<br/>${p.isLong ? "LONG" : "SHORT"} ${kindLabel(p.kind)} · <span class="${p.r > 0 ? "up" : "down"}">${fmtSign(p.r, 2)}R</span><br/>${valTxt}`;
+        const leftPct = Math.min(72, Math.max(4, (clientX - rect.left) / rect.width * 100));
         tip.style.left = `${leftPct}%`;
-      });
-      svg.addEventListener("mouseleave", () => {
+      };
+      const hideTip = () => {
         tip.classList.add("hidden");
         cx.setAttribute("x1", "-10"); cx.setAttribute("x2", "-10");
         dot.setAttribute("cx", "-10"); dot.setAttribute("cy", "-10");
-      });
+      };
+      svg.addEventListener("mousemove", (ev) => showAtClientX(ev.clientX));
+      svg.addEventListener("mouseleave", hideTip);
+      svg.addEventListener("touchmove", (ev) => {
+        if (ev.touches && ev.touches[0]) showAtClientX(ev.touches[0].clientX);
+      }, { passive: true });
+      svg.addEventListener("touchend", hideTip, { passive: true });
     }
   }
 
@@ -600,10 +717,37 @@
       btn.addEventListener("click", () => { eqExit = btn.getAttribute("data-eq-exit"); renderEquity(container); });
     });
     container.querySelectorAll("[data-eq-tf]").forEach((btn) => {
-      btn.addEventListener("click", () => { eqTf = btn.getAttribute("data-eq-tf"); renderEquity(container); });
+      btn.addEventListener("click", async () => {
+        const nextTf = btn.getAttribute("data-eq-tf");
+        if (nextTf === eqTf && eqCache[nextTf]) return;
+        eqTf = nextTf;
+        if (eqCache[eqTf]) { eqData = eqCache[eqTf]; eqError = null; renderEquity(container); return; }
+        await loadEquityTf(container, eqTf, false);
+      });
     });
     container.querySelectorAll("[data-eq-scale]").forEach((btn) => {
       btn.addEventListener("click", () => { eqScale = btn.getAttribute("data-eq-scale"); renderEquity(container); });
+    });
+    const yrSel = container.querySelector("#eqYearSel");
+    if (yrSel) yrSel.addEventListener("change", () => { eqYear = yrSel.value; if (eqYear === "ALL") eqMonth = "ALL"; renderEquity(container); });
+    const moSel = container.querySelector("#eqMonthSel");
+    if (moSel) moSel.addEventListener("change", () => { eqMonth = moSel.value; renderEquity(container); });
+    const rst = container.querySelector("#eqPeriodReset");
+    if (rst) rst.addEventListener("click", () => { eqYear = "ALL"; eqMonth = "ALL"; renderEquity(container); });
+    container.querySelectorAll("[data-eq-yr-row]").forEach((tr) => {
+      tr.addEventListener("click", () => {
+        const y = tr.getAttribute("data-eq-yr-row");
+        eqYear = eqYear === y ? "ALL" : y;
+        eqMonth = "ALL";
+        renderEquity(container);
+      });
+    });
+    container.querySelectorAll("[data-eq-mo-row]").forEach((tr) => {
+      tr.addEventListener("click", () => {
+        const m = tr.getAttribute("data-eq-mo-row");
+        eqMonth = eqMonth === m ? "ALL" : m;
+        renderEquity(container);
+      });
     });
     const td = container.querySelector("#toggleDroppedBtn");
     if (td) td.addEventListener("click", () => { showDropped = !showDropped; paint(container); });
@@ -613,14 +757,25 @@
     if (close && App.closeResearch) close.addEventListener("click", () => App.closeResearch());
   }
 
+  async function loadEquityTf(container, tf, force = false) {
+    if (!force && eqCache[tf]) { eqData = eqCache[tf]; eqError = null; renderEquity(container); return; }
+    eqLoading = true; eqError = null; renderEquity(container);
+    try {
+      const payload = await App.api.getEquity(tf);
+      eqCache[tf] = payload;
+      eqData = payload;
+    } catch (err) {
+      eqError = err.message || `Missing equity curves for ${tf}`;
+    } finally {
+      eqLoading = false;
+      renderEquity(container);
+    }
+  }
+
   App.renderStats = async function renderStats(container, force = false) {
     if (!container) return;
     if (activeTab === "equity") {
-      if (!force && (eqData || eqError)) { renderEquity(container); return; }
-      eqLoading = true; eqError = null; renderEquity(container);
-      try { eqData = await App.api.getEquity(); }
-      catch (err) { eqError = err.message || "Missing equity curves"; }
-      finally { eqLoading = false; renderEquity(container); }
+      await loadEquityTf(container, eqTf, force);
       return;
     }
     if (!force && (data || loadError)) { paint(container); return; }

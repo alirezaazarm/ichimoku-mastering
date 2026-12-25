@@ -282,9 +282,26 @@ def get_exits_report() -> dict[str, Any]:
 
 
 @router.get("/equity")
-def get_equity_curves() -> dict[str, Any]:
-    """Return compact zero-leak trade-by-trade equity curve dataset for all 7 coins."""
-    path = equity_report_path()
+def get_equity_curves(tf: str = Query("4h")) -> dict[str, Any]:
+    """Return compact zero-leak trade-by-trade equity curve dataset for requested timeframe."""
+    if tf == "4h+1d":
+        p4 = equity_report_path("4h")
+        pd = equity_report_path("1d")
+        if not p4.exists():
+            raise HTTPException(status_code=404, detail="Equity curves not found.")
+        d4 = json.loads(p4.read_text(encoding="utf-8"))
+        if pd.exists():
+            dd = json.loads(pd.read_text(encoding="utf-8"))
+            merged = d4.get("trades", []) + dd.get("trades", [])
+            merged.sort(key=lambda x: x["t"])
+            d4["trades"] = merged
+        d4["tf"] = "4h+1d"
+        return d4
+    if tf not in ("15m", "1h", "4h", "1d", "1w"):
+        raise HTTPException(status_code=400, detail=f"Unsupported timeframe '{tf}'")
+    path = equity_report_path(tf)
+    if not path.exists():
+        path = equity_report_path("default")
     if not path.exists():
         raise HTTPException(status_code=404, detail="Equity curves not found.")
     return json.loads(path.read_text(encoding="utf-8"))

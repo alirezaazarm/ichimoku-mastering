@@ -38,6 +38,14 @@ from trade_ichimoku import extract_events
 from trade_web.config import DATA_DIR, TIMEFRAMES
 
 EVENTS_DIR = DATA_DIR / "events"
+NATIVE_TFS: tuple[str, ...] = ("15m", "1h", "4h", "1d", "1w")
+MAX_BARS_BY_TF: dict[str, int] = {
+    "15m": 90000,   # ~2.5-3 yrs of 15m across all 24 assets (fast + compact)
+    "1h": 140000,   # full history
+    "4h": 60000,    # full history
+    "1d": 20000,    # full history
+    "1w": 5000,     # full history
+}
 FEE_BY_MARKET: dict[str, float] = {
     "crypto": 0.08,
     "forex": 0.01,
@@ -52,7 +60,9 @@ MIN_ATR_PCT_BY_MARKET: dict[str, float] = {
 }
 
 
-def equity_report_path() -> Path:
+def equity_report_path(tf: str = "4h") -> Path:
+    if tf in NATIVE_TFS:
+        return EVENTS_DIR / f"equity_curves_{tf}.json"
     return EVENTS_DIR / "equity_curves.json"
 
 
@@ -92,10 +102,13 @@ def _extract_symbol_tf_trades(
     htf_kumo: tuple[list[int], list[int]] | None,
 ) -> list[dict[str, Any]]:
     tf_dir, tf_sec = TIMEFRAMES[tf]
+    lim = MAX_BARS_BY_TF.get(tf, 60000)
     pq = f"{DATA_DIR}/parquet/market={market}/source={src}/symbol={sym}/timeframe={tf_dir}/**/*.parquet"
     try:
         rows = con.execute(
-            f"SELECT epoch(ts)::BIGINT, open, high, low, close FROM read_parquet('{pq}') ORDER BY ts ASC"
+            f"SELECT epoch(ts)::BIGINT, open, high, low, close FROM ("
+            f"SELECT ts, open, high, low, close FROM read_parquet('{pq}') ORDER BY ts DESC LIMIT {lim}"
+            f") ORDER BY ts ASC"
         ).fetchall()
     except Exception:
         return []
@@ -276,7 +289,7 @@ def _extract_symbol_tf_trades(
     fl_evs = extract_events(
         t_a, h_a, l_a, c_a, tf_sec,
         include=("flat",), lines=("span_b",),
-        min_flat_len=2, tol_atr=0.0, horizon_bars=120, max_out=25000,
+        min_flat_len=2, tol_atr=0.0, horizon_bars=120, max_out=12000 if tf == "15m" else 25000,
     )
     fl_evs = [
         e for e in fl_evs
@@ -381,52 +394,62 @@ def _extract_symbol_tf_trades(
     return trades
 
 
-def run_equity_builder() -> dict[str, Any]:
+def run_equity_builder(tfs: tuple[str, ...] = NATIVE_TFS) -> dict[str, Any]:
     t0 = time.perf_counter()
     con = duckdb.connect(":memory:")
     con.execute("SET memory_limit = '256MB'")
 
     assets = _discover_assets()
-    all_trades: list[dict[str, Any]] = []
-    asset_markets: dict[str, str] = {}
+    asset_markets: dict[str, str] = {sym: mkt for mkt, _, sym in assets}
+    kumo_cache: dict[tuple[str, str], tuple[list[int], list[int]]] = {}
     for mkt, src, sym in assets:
-        asset_markets[sym] = mkt
-        kumo_by_tf = {}
-        for tf in ("4h", "1d", "1w"):
-            tf_dir, tf_sec = TIMEFRAMES[tf]
+        for htf in ("1h", "4h", "1d", "1w"):
+            tf_dir, tf_sec = TIMEFRAMES[htf]
             pq = f"{DATA_DIR}/parquet/market={mkt}/source={src}/symbol={sym}/timeframe={tf_dir}/**/*.parquet"
             try:
                 rows = con.execute(f"SELECT epoch(ts)::BIGINT, high, low, close FROM read_parquet('{pq}') ORDER BY ts ASC").fetchall()
             except Exception:
                 continue
             if rows:
-                kumo_by_tf[tf] = _compute_kumo_closed(
+                kumo_cache[(sym, htf)] = _compute_kumo_closed(
                     [int(r[0]) for r in rows], [float(r[1]) for r in rows],
                     [float(r[2]) for r in rows], [float(r[3]) for r in rows], tf_sec,
                 )
-        for tf, htf in (("4h", "1d"), ("1d", "1w")):
-            all_trades.extend(_extract_symbol_tf_trades(con, mkt, src, sym, tf, kumo_by_tf.get(htf)))
-        print(f"[equity] {mkt:9s} {sym:8s} cum={len(all_trades)} ({time.perf_counter()-t0:.1f}s)", flush=True)
+
+    htf_map = {"15m": "1h", "1h": "4h", "4h": "1d", "1d": "1w"}
+    summary: dict[str, Any] = {}
+    EVENTS_DIR.mkdir(parents=True, exist_ok=True)
+    for tf in tfs:
+        t_tf = time.perf_counter()
+        tf_trades: list[dict[str, Any]] = []
+        htf = htf_map.get(tf)
+        for mkt, src, sym in assets:
+            hk = kumo_cache.get((sym, htf)) if htf else None
+            tf_trades.extend(_extract_symbol_tf_trades(con, mkt, src, sym, tf, hk))
+        tf_trades.sort(key=lambda x: x["t"])
+        payload = {
+            "generatedAt": datetime.now(tz=timezone.utc).isoformat(timespec="seconds"),
+            "tf": tf,
+            "markets": ["crypto", "forex", "commodity", "index"],
+            "assets": [s for _, _, s in assets],
+            "assetMarkets": asset_markets,
+            "setups": ["kumobo_base", "kumobo_mid", "futsqueeze", "futtwist", "combined", "proj_tips", "bermuda", "flats"],
+            "exits": ["kumo_trail", "kijun_trail", "fixed_1_2"],
+            "tfs": ["15m", "1h", "4h", "1d", "1w", "4h+1d"],
+            "feeNote": "Market-realistic round-trip fees: crypto 0.08% · forex 0.01% · commodity/index 0.02% · non-overlapping per symbol/TF",
+            "trades": tf_trades,
+        }
+        out = equity_report_path(tf)
+        out.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+        if tf == "4h":
+            equity_report_path("default").write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+        sz_kb = round(out.stat().st_size / 1024, 1)
+        print(f"[equity:{tf:3s}] saved {len(tf_trades):6d} trades -> {out.name} ({sz_kb:7.1f} KB, {time.perf_counter()-t_tf:.1f}s)", flush=True)
+        summary[tf] = {"trades": len(tf_trades), "sizeKb": sz_kb}
 
     con.close()
-    all_trades.sort(key=lambda x: x["t"])
-
-    payload = {
-        "generatedAt": datetime.now(tz=timezone.utc).isoformat(timespec="seconds"),
-        "markets": ["crypto", "forex", "commodity", "index"],
-        "assets": [s for _, _, s in assets],
-        "assetMarkets": asset_markets,
-        "setups": ["kumobo_base", "kumobo_mid", "futsqueeze", "futtwist", "combined", "proj_tips", "bermuda", "flats"],
-        "exits": ["kumo_trail", "kijun_trail", "fixed_1_2"],
-        "tfs": ["4h", "4h+1d"],
-        "feeNote": "Market-realistic round-trip fees: crypto 0.08% · forex 0.01% · commodity/index 0.02% · non-overlapping per symbol/TF",
-        "trades": all_trades,
-    }
-    out = equity_report_path()
-    out.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
-    sz_kb = round(out.stat().st_size / 1024, 1)
-    print(f"[equity] saved {len(all_trades)} trades across {len(assets)} assets -> {out} ({sz_kb} KB, {time.perf_counter()-t0:.1f}s)")
-    return payload
+    print(f"[equity] ALL {len(tfs)} TFs done in {time.perf_counter()-t0:.1f}s")
+    return summary
 
 
 if __name__ == "__main__":

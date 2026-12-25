@@ -1613,6 +1613,46 @@ html, body {
   min-width: 34px;
 }
 .eq-spacer { margin-left: 10px; min-width: auto; }
+.eq-scroll-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+.eq-select {
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text-hi);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+.eq-select:focus { outline: none; border-color: var(--accent); }
+.eq-reset-btn {
+  background: var(--accent-soft);
+  border: 1px solid var(--accent);
+  color: var(--accent);
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+.eq-year-row { cursor: pointer; }
+.eq-year-row:hover td { background: var(--bg-hover); }
+.eq-year-row.active td { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.eq-panel-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.eq-panel-hdr .rs-panel-title { margin: 0; }
+.eq-panel-hint { font-size: 11px; color: var(--text-lo); font-family: var(--font-mono); }
 .eq-chart-wrap {
   position: relative;
   width: 100%;
@@ -1625,6 +1665,7 @@ html, body {
   height: 260px;
   display: block;
   cursor: crosshair;
+  touch-action: pan-y;
 }
 .eq-dd-svg {
   width: 100%;
@@ -1657,9 +1698,19 @@ html, body {
 .eq-tooltip .down { color: var(--bear); font-weight: 600; }
 .rs-kpi-inline { font-size: 13px; color: var(--text-mid); font-weight: 500; }
 @media (max-width: 820px) {
-  .eq-svg { height: 210px; }
+  .eq-svg { height: 215px; }
   .eq-dd-svg { height: 68px; }
   .eq-spacer { margin-left: 0; }
+  .eq-ctrl-row { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 2px; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+  .eq-ctrl-row::-webkit-scrollbar { display: none; }
+  .eq-ctrl-lbl { flex-shrink: 0; }
+  .eq-scroll-group { flex-wrap: nowrap; flex-shrink: 0; }
+  .eq-ctrl-row .rs-sym-group { flex-wrap: nowrap; flex-shrink: 0; }
+  .eq-ctrl-row .rs-chip { white-space: nowrap; flex-shrink: 0; }
+  .eq-ctrl-row-wrap { flex-wrap: wrap !important; overflow-x: visible; gap: 6px; }
+  .eq-dd-label { padding-left: 42px; }
+  .rs-table { font-size: 11px; }
+  .rs-table th, .rs-table td { padding: 6px 6px; white-space: nowrap; }
 }
 @media (max-width: 820px) {
   .research-inner { padding: 14px 12px 28px; }
