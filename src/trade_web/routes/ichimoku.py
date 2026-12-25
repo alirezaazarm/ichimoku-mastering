@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 import time
 from typing import Any
@@ -296,6 +297,8 @@ def get_positions_from_equity(
     ltf: str = Query("1h"),
     sig: str = Query("kumobo_base"),
     trig: str = Query("all5"),
+    year: str = Query("ALL"),
+    month: str = Query("ALL"),
 ) -> dict[str, Any]:
     """Return exact active Equity setup positions for `symbol` so Chart draws them across ALL timeframes."""
     sym_u = symbol.upper()
@@ -362,6 +365,20 @@ def get_positions_from_equity(
             continue
         last_ex[k] = tr["exT"]
         kept.append(tr)
+
+    # Filter strictly by selected Year / Month (UTC entry time) — exact parity with Equity tab!
+    if year != "ALL" or month != "ALL":
+        yr_i = int(year) if year != "ALL" and year.isdigit() else None
+        mo_i = int(month) if month != "ALL" and month.isdigit() else None
+        filtered_kept = []
+        for tr in kept:
+            dt = datetime.fromtimestamp(tr["t"], tz=timezone.utc)
+            if yr_i is not None and dt.year != yr_i:
+                continue
+            if mo_i is not None and dt.month != mo_i:
+                continue
+            filtered_kept.append(tr)
+        kept = filtered_kept
 
     positions: list[dict[str, Any]] = []
     wins = 0

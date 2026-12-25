@@ -143,6 +143,8 @@
       ltf: savedPositions.ltf || "1h",
       sig: savedPositions.sig || "kumobo_base",
       trig: savedPositions.trig || "all5",
+      year: savedPositions.year || "ALL",
+      month: savedPositions.month || "ALL",
     },
     atrTol: savedAtrTol.value !== undefined ? Math.max(0, Math.min(5, Number(savedAtrTol.value))) : 0.20,
     tipsConfig: {

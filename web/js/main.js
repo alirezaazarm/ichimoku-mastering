@@ -569,6 +569,8 @@
         ltf: pc.ltf || "1h",
         sig: pc.sig || "kumobo_base",
         trig: pc.trig || "all5",
+        year: pc.year || "ALL",
+        month: pc.month || "ALL",
       });
       state.positions = data.positions || [];
       state.positionsMeta = { count: (data.positions || []).length, stats: data.stats || null };

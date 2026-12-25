@@ -1664,27 +1664,34 @@
     const viewBtn = container.querySelector("#eqViewChartBtn");
     if (viewBtn && App.openChartWithSetup) {
       viewBtn.addEventListener("click", () => {
+        const pTag = eqYear === "ALL"
+          ? (eqMonth === "ALL" ? "" : ` · ${MONTH_NAMES[Number(eqMonth) - 1]}`)
+          : (eqMonth === "ALL" ? ` · ${eqYear}` : ` · ${MONTH_NAMES[Number(eqMonth) - 1]} ${eqYear}`);
         if (eqMode === "mtf") {
           const [htf, ltf] = eqMtfPair.split("->");
           App.openChartWithSetup({
             mode: "mtf",
-            label: `${htf}→${ltf} · ${MTF_SIG_LBL[eqMtfSig] || eqMtfSig}→${MTF_TRIG_LBL[eqMtfTrig] || eqMtfTrig}`,
+            label: `${htf}→${ltf} · ${MTF_SIG_LBL[eqMtfSig] || eqMtfSig}→${MTF_TRIG_LBL[eqMtfTrig] || eqMtfTrig}${pTag}`,
             marketFilter: eqMarket,
             assetFilter: eqCoin,
             htf, ltf, sig: eqMtfSig, trig: eqMtfTrig, exitMode: eqMtfExit,
             overlap: "per_symbol",
+            year: eqYear,
+            month: eqMonth,
           });
         } else {
           const tfs = NATIVE_TFS.filter((t) => eqTfs.has(t));
           App.openChartWithSetup({
             mode: "portfolio",
-            label: `${SETUP_LABEL[eqSetup] || eqSetup} · ${tfs.join("+")}`,
+            label: `${SETUP_LABEL[eqSetup] || eqSetup} · ${tfs.join("+")}${pTag}`,
             marketFilter: eqMarket,
             assetFilter: eqCoin,
             setup: eqSetup,
             exitMode: eqExit,
             tfs,
             overlap: overlapMode,
+            year: eqYear,
+            month: eqMonth,
           });
         }
       });
