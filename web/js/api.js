@@ -52,13 +52,6 @@
       });
       return fetchJson(`/api/ichimoku/bermudas?${q}`);
     },
-    getPhase1: ({ source, symbol }) => {
-      const q = new URLSearchParams({ source, symbol });
-      return fetchJson(`/api/ichimoku/phase1?${q}`);
-    },
-    getPhase2: () => fetchJson("/api/ichimoku/phase2"),
-    getPhase25: () => fetchJson("/api/ichimoku/phase25"),
-    getResearch: () => fetchJson("/api/ichimoku/research"),
     getEquity: (tf = "4h") => fetchJson(`/api/ichimoku/equity?tf=${encodeURIComponent(tf)}`),
     getPositions: ({ market, source, symbol, tf, exitMode = "kumo_trail", objFilter = "all", sniperOnly = true, minLen = 10, tolAtr = 0 }) => {
       const q = new URLSearchParams({

@@ -1,34 +1,111 @@
-/* Full-screen Research page: Interactive Equity Curve · Summary · High-R · Kept Features. */
+/* Full-screen Research page: Equity ($ Account Simulator) & Strategy Compare. */
 (function (root) {
   "use strict";
 
   const App = root.TradeApp;
   const SPLIT_2022 = Math.floor(Date.UTC(2022, 0, 1) / 1000);
+  const NATIVE_TFS = ["15m", "1h", "4h", "1d", "1w"];
+  const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-  let activeTab = "equity"; // "equity" | "summary" | "highr" | "features"
-  let eqMarket = "ALL"; // "ALL" | "crypto" | "forex" | "commodity" | "index"
+  const SETUP_LIST = [
+    ["dbl_ichi", "Dbl Ichi ★"],
+    ["all5_align", "All-5 Align ★"],
+    ["double_pinch", "Dbl Pinch"],
+    ["kumobo_base", "KumoBO Base ★"],
+    ["kumobo_mid", "KumoBO Low-DD"],
+    ["futsqueeze", "FutSqueeze"],
+    ["futtwist", "FutTwist"],
+    ["combined", "Combined"],
+    ["proj_tips", "Proj Tips ★"],
+    ["bermuda", "Bermuda"],
+    ["flats", "Flats (SpanB ★)"],
+  ];
+  const COMPARE_SETUPS = SETUP_LIST.map(([k]) => k).filter((k) => k !== "combined");
+  const SETUP_LABEL = Object.fromEntries(SETUP_LIST);
+  const SETUP_SHORT = {
+    dbl_ichi: "DblIchi",
+    all5_align: "All5",
+    double_pinch: "Pinch",
+    kumobo_base: "KumoBO*",
+    kumobo_mid: "KumoDD",
+    futsqueeze: "Squeeze",
+    futtwist: "Twist",
+    combined: "Combined",
+    proj_tips: "Tip",
+    bermuda: "Bermuda",
+    flats: "Flat",
+  };
+  const EXIT_LIST = [
+    ["kumo_trail", "Kumo Trail"],
+    ["kijun_trail", "Kijun Trail"],
+    ["fixed_1_2", "Fixed 1:2"],
+  ];
+  const EXIT_LABEL = Object.fromEntries(EXIT_LIST);
+
+  // Shared account simulator settings
+  let activeTab = "equity"; // "equity" | "compare"
+  let eqStartBal = 1000;
+  let eqRiskPct = 1; // 0.5 | 1 | 2
+  let eqScale = "comp"; // "comp" | "fix" | "r"
+
+  // Equity tab state
+  let eqMarket = "ALL";
   let eqCoin = "ALL";
-  let eqSetup = "kumobo_base"; // "kumobo_base" | "kumobo_mid" | "futsqueeze" | "futtwist" | "combined" | "proj_tips" | "bermuda" | "flats"
-  let eqExit = "kumo_trail"; // "kumo_trail" | "kijun_trail" | "fixed_1_2"
-  let eqTf = "4h"; // "15m" | "1h" | "4h" | "1d" | "1w" | "4h+1d"
-  let eqScale = "r"; // "r" | "comp"
-  let eqYear = "ALL"; // "ALL" | "2026" | ...
-  let eqMonth = "ALL"; // "ALL" | "1".."12"
+  let eqSetup = "dbl_ichi";
+  let eqExit = "kumo_trail";
+  let eqTf = "1d";
+  let eqYear = "ALL";
+  let eqMonth = "ALL";
 
+  // Compare tab state
+  let cmpMarket = "ALL";
+  let cmpCoin = "ALL";
+  let cmpTfScope = "ALL"; // "ALL" | "15m" | "1h" | "4h" | "1d" | "1w"
+  let cmpMinTrades = 30;
+  let cmpSortKey = "rDd";
+  let cmpSortDir = "desc"; // "asc" | "desc"
+  let cmpLoadingMsg = "";
+  let cmpError = null;
+  let cmpCacheKey = "";
+  let cmpRowsCache = [];
+
+  // Shared cached TF datasets
   const eqCache = {}; // tf -> payload
   let eqData = null;
   let eqError = null;
   let eqLoading = false;
 
-  const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
-  let data = null;
-  let loadError = null;
-  let loading = false;
-  let showDropped = false;
-
   const fmtSign = (v, d = 3) => `${v >= 0 ? "+" : ""}${Number(v).toFixed(d)}`;
   const fmtDate = (ts) => new Date(ts * 1000).toISOString().slice(0, 10);
+  const shortSym = (s) => s.replace("USDT", "").replace("USD", "");
+
+  function fmtUsd(val, showSign = false) {
+    if (!Number.isFinite(val)) return "$—";
+    const sign = val < 0 ? "-" : (showSign && val > 0 ? "+" : "");
+    const abs = Math.abs(val);
+    if (abs >= 1e12) return `${sign}$${abs.toExponential(1)}`;
+    if (abs >= 1e9) return `${sign}$${(abs / 1e9).toFixed(2)}B`;
+    if (abs >= 1e6) return `${sign}$${(abs / 1e6).toFixed(2)}M`;
+    if (abs >= 1e4) return `${sign}$${(abs / 1e3).toFixed(1)}K`;
+    return `${sign}$${Math.round(abs).toLocaleString()}`;
+  }
+
+  function fmtUsdAxis(val) {
+    if (!Number.isFinite(val)) return "$—";
+    const sign = val < 0 ? "-" : "";
+    const abs = Math.abs(val);
+    if (abs >= 1e12) return `${sign}$${abs.toExponential(0)}`;
+    if (abs >= 1e9) return `${sign}$${(abs / 1e9).toFixed(1)}B`;
+    if (abs >= 1e6) return `${sign}$${(abs / 1e6).toFixed(1)}M`;
+    if (abs >= 1e4) return `${sign}$${(abs / 1e3).toFixed(0)}K`;
+    return `${sign}$${Math.round(abs).toLocaleString()}`;
+  }
+
+  function getKnownAssets() {
+    const anyPayload = eqData || Object.values(eqCache)[0];
+    if (!anyPayload) return { assets: [], assetMarkets: {} };
+    return { assets: anyPayload.assets || [], assetMarkets: anyPayload.assetMarkets || {} };
+  }
 
   function headerHtml() {
     return `
@@ -38,14 +115,12 @@
             <h1 class="rs-title">Research</h1>
             <span class="rs-badge">Zero-Leak · Bar-Close</span>
           </div>
-          <p class="rs-sub">24 Assets: Crypto (7) · Forex (7) · Commodity (5) · Index (5) &nbsp;·&nbsp; Realistic fees &nbsp;·&nbsp; <code>docs/RESEARCH_JOURNAL.md</code></p>
+          <p class="rs-sub">24 Assets: Crypto (7) · Forex (7) · Commodity (5) · Index (5) &nbsp;·&nbsp; Next-bar open · SL before TP · <code>docs/RESEARCH_JOURNAL.md</code></p>
         </div>
         <div class="rs-header-controls">
           <div class="rs-tabs" role="tablist">
             <button type="button" class="rs-tab ${activeTab === "equity" ? "active" : ""}" data-rtab="equity">Equity</button>
-            <button type="button" class="rs-tab ${activeTab === "summary" ? "active" : ""}" data-rtab="summary">Summary</button>
-            <button type="button" class="rs-tab ${activeTab === "highr" ? "active" : ""}" data-rtab="highr">High-R (≥5R)</button>
-            <button type="button" class="rs-tab ${activeTab === "features" ? "active" : ""}" data-rtab="features">Features (${data ? data.keptCount : 7})</button>
+            <button type="button" class="rs-tab ${activeTab === "compare" ? "active" : ""}" data-rtab="compare">Compare</button>
           </div>
           <button type="button" class="rs-icon-btn" id="pStatsRefreshBtn" title="Reload">↻</button>
           <button type="button" class="rs-icon-btn" id="rsCloseBtn" title="Back to chart (Esc)">✕</button>
@@ -55,48 +130,81 @@
   }
 
   function _calcMetrics(trades) {
+    const startBal = Math.max(10, Number(eqStartBal) || 1000);
+    const riskFrac = Math.max(0.001, Math.min(0.2, (Number(eqRiskPct) || 1) / 100));
+    const fixRiskUsd = startBal * riskFrac;
+
     let cumR = 0, peakR = 0, maxDdR = 0;
-    let eq = 1000, peakEq = 1000, maxDdPct = 0;
+    let eqComp = startBal, peakComp = startBal, maxDdCompPct = 0, maxDdCompUsd = 0;
+    let eqFix = startBal, peakFix = startBal, maxDdFixPct = 0, maxDdFixUsd = 0;
     let wins = 0, posSum = 0, negSum = 0;
+    let blown = false;
     const pts = [];
+
     for (let i = 0; i < trades.length; i++) {
       const tr = trades[i];
       const r = tr.r;
       if (r > 0) { wins++; posSum += r; } else { negSum += -r; }
+
       cumR += r;
       if (cumR > peakR) peakR = cumR;
       const ddR = cumR - peakR;
       if (ddR < maxDdR) maxDdR = ddR;
 
-      eq = eq * Math.max(0.05, 1 + 0.01 * r);
-      if (eq > peakEq) peakEq = eq;
-      const ddPct = ((eq - peakEq) / peakEq) * 100;
-      if (ddPct < maxDdPct) maxDdPct = ddPct;
-      pts.push({ ...tr, cumR, ddR, eq, ddPct });
+      // Compounding equity ($): risk % of current balance
+      if (!blown) {
+        eqComp = eqComp * (1 + riskFrac * r);
+        if (eqComp <= 1) { eqComp = 0; blown = true; }
+      }
+      if (eqComp > peakComp) peakComp = eqComp;
+      const ddCompUsd = eqComp - peakComp;
+      const ddCompPct = peakComp > 0 ? (ddCompUsd / peakComp) * 100 : -100;
+      if (ddCompPct < maxDdCompPct) maxDdCompPct = ddCompPct;
+      if (ddCompUsd < maxDdCompUsd) maxDdCompUsd = ddCompUsd;
+
+      // Fixed-$ risk equity: constant $ risk per trade (no geometric blowup)
+      eqFix = startBal + fixRiskUsd * cumR;
+      if (eqFix > peakFix) peakFix = eqFix;
+      const ddFixUsd = eqFix - peakFix;
+      const ddFixPct = peakFix > 0 ? (ddFixUsd / peakFix) * 100 : -100;
+      if (ddFixUsd < maxDdFixUsd) maxDdFixUsd = ddFixUsd;
+      if (ddFixPct < maxDdFixPct) maxDdFixPct = ddFixPct;
+
+      pts.push({
+        ...tr,
+        cumR, ddR,
+        eqComp, ddCompPct, ddCompUsd,
+        eqFix, ddFixUsd, ddFixPct,
+      });
     }
+
     const n = trades.length;
+    const rDd = maxDdR < -1e-6 ? cumR / Math.abs(maxDdR) : (cumR > 0 ? 999 : 0);
     return {
       pts, n, wins, wr: n ? (100 * wins) / n : 0,
-      pf: negSum > 1e-9 ? posSum / negSum : 0,
-      totalR: cumR, avgR: n ? cumR / n : 0, maxDdR,
-      finalEq: eq, retPct: ((eq - 1000) / 1000) * 100, maxDdPct,
+      pf: negSum > 1e-9 ? posSum / negSum : (posSum > 0 ? 99 : 0),
+      totalR: cumR, avgR: n ? cumR / n : 0, maxDdR, rDd,
+      startBal, fixRiskUsd, blown,
+      finalComp: eqComp, retCompPct: ((eqComp - startBal) / startBal) * 100,
+      maxDdCompPct, maxDdCompUsd,
+      finalFix: eqFix, retFixPct: ((eqFix - startBal) / startBal) * 100,
+      maxDdFixPct, maxDdFixUsd,
     };
   }
 
-  function computeSeries(raw) {
-    const tfs = eqTf === "4h+1d" ? new Set(["4h", "1d"]) : new Set([eqTf]);
+  function _filterAndDedupe(raw, market, coin, setup, exitMode, tfSet) {
     const filtered = [];
     for (let i = 0; i < raw.length; i++) {
       const t = raw[i];
-      if (!tfs.has(t.tf)) continue;
-      if (eqMarket !== "ALL" && (t.m || "crypto") !== eqMarket) continue;
-      if (eqCoin !== "ALL" && t.s !== eqCoin) continue;
-      if (eqSetup === "combined") {
+      if (tfSet && !tfSet.has(t.tf)) continue;
+      if (market !== "ALL" && (t.m || "crypto") !== market) continue;
+      if (coin !== "ALL" && t.s !== coin) continue;
+      if (setup === "combined") {
         if (t.k !== "kumobo_base" && t.k !== "proj_tips" && t.k !== "bermuda") continue;
-      } else if (t.k !== eqSetup) {
+      } else if (t.k !== setup) {
         continue;
       }
-      const ex = t.e[eqExit];
+      const ex = t.e[exitMode];
       if (!ex) continue;
       filtered.push({
         sym: t.s, tf: t.tf, kind: t.k, t: t.t, exT: ex[1], ep: t.ep, exP: ex[2],
@@ -106,17 +214,29 @@
     // Enforce non-overlapping strictly in ENTRY-time order (zero lookahead!)
     filtered.sort((a, b) => a.t - b.t || (a.kind === "bermuda" ? -1 : 1));
     const lastExit = {};
-    const allTrades = [];
+    const out = [];
     for (let i = 0; i < filtered.length; i++) {
       const tr = filtered[i];
       const key = `${tr.sym}|${tr.tf}`;
       if (tr.t <= (lastExit[key] || -1)) continue;
       lastExit[key] = tr.exT;
-      allTrades.push(tr);
+      out.push(tr);
     }
-    allTrades.sort((a, b) => a.exT - b.exT || a.t - b.t);
+    out.sort((a, b) => a.exT - b.exT || a.t - b.t);
+    return out;
+  }
 
-    // Collect available years & build yearly breakdown on the FULL asset/setup selection
+  function _activeMonths(trades) {
+    if (!trades.length) return 1;
+    const d0 = new Date(trades[0].t * 1000);
+    const d1 = new Date(trades[trades.length - 1].t * 1000);
+    return Math.max(1, (d1.getUTCFullYear() - d0.getUTCFullYear()) * 12 + (d1.getUTCMonth() - d0.getUTCMonth()) + 1);
+  }
+
+  function computeSeries(raw) {
+    const tfs = eqTf === "4h+1d" ? new Set(["4h", "1d"]) : new Set([eqTf]);
+    const allTrades = _filterAndDedupe(raw, eqMarket, eqCoin, eqSetup, eqExit, tfs);
+
     const yearMap = new Map();
     for (let i = 0; i < allTrades.length; i++) {
       const tr = allTrades[i];
@@ -130,7 +250,6 @@
     const yearlyRows = years.map((yr) => {
       const list = yearMap.get(yr);
       const m = _calcMetrics(list);
-      // Elapsed active months: 12 for interior years; actual month span for first/last partial year
       const ms = list.map((tr) => new Date(tr.t * 1000).getUTCMonth());
       const firstM = Math.min(...ms), lastM = Math.max(...ms);
       let months = 12;
@@ -138,11 +257,11 @@
       else if (yr === minYr) months = Math.max(1, 12 - firstM);
       else if (yr === maxYr) months = Math.max(1, lastM + 1);
       const avgMoR = m.totalR / months;
-      const avgMoPct = m.finalEq > 0 ? (Math.pow(m.finalEq / 1000, 1 / months) - 1) * 100 : -100;
-      return { year: yr, months, ...m, avgMoR, avgMoPct };
+      const avgMoCompPct = m.finalComp > 0 ? (Math.pow(m.finalComp / m.startBal, 1 / months) - 1) * 100 : -100;
+      const avgMoFixUsd = (m.finalFix - m.startBal) / months;
+      return { year: yr, months, ...m, avgMoR, avgMoCompPct, avgMoFixUsd };
     });
 
-    // Apply selected Year / Month period filter for Equity Curve & KPIs
     const trades = allTrades.filter((tr) => {
       const dt = new Date(tr.t * 1000);
       if (eqYear !== "ALL" && String(dt.getUTCFullYear()) !== eqYear) return false;
@@ -150,7 +269,6 @@
       return true;
     });
 
-    // Monthly rows when a specific year is selected
     let monthlyRows = [];
     if (eqYear !== "ALL" && yearMap.has(Number(eqYear))) {
       const mMap = new Map();
@@ -166,16 +284,24 @@
     }
 
     const active = _calcMetrics(trades);
-    let totalMonths = 1;
-    if (trades.length) {
-      const d0 = new Date(trades[0].t * 1000);
-      const d1 = new Date(trades[trades.length - 1].t * 1000);
-      totalMonths = Math.max(1, (d1.getUTCFullYear() - d0.getUTCFullYear()) * 12 + (d1.getUTCMonth() - d0.getUTCMonth()) + 1);
-    }
+    const totalMonths = _activeMonths(trades);
     const avgMoR = active.totalR / totalMonths;
-    const avgMoPct = active.finalEq > 0 ? (Math.pow(active.finalEq / 1000, 1 / totalMonths) - 1) * 100 : -100;
+    const avgMoCompPct = active.finalComp > 0 ? (Math.pow(active.finalComp / active.startBal, 1 / totalMonths) - 1) * 100 : -100;
+    const avgMoFixUsd = (active.finalFix - active.startBal) / totalMonths;
 
-    return { ...active, years, yearlyRows, monthlyRows, totalMonths, avgMoR, avgMoPct };
+    return { ...active, years, yearlyRows, monthlyRows, totalMonths, avgMoR, avgMoCompPct, avgMoFixUsd };
+  }
+
+  function _metricVal(p) {
+    if (eqScale === "comp") return p.eqComp;
+    if (eqScale === "fix") return p.eqFix;
+    return p.cumR;
+  }
+
+  function _ddVal(p) {
+    if (eqScale === "comp") return p.ddCompPct;
+    if (eqScale === "fix") return p.ddFixUsd;
+    return p.ddR;
   }
 
   function buildEquitySvg(stats) {
@@ -184,16 +310,16 @@
       return `<div class="rs-empty">No trades match this filter combination.</div>`;
     }
     const W = 980, H = 260, DD_H = 82;
-    const padL = 56, padR = 16, padT = 18, padB = 22;
+    const padL = 62, padR = 16, padT = 18, padB = 22;
     const plotW = W - padL - padR;
     const plotH = H - padT - padB;
 
-    const isComp = eqScale === "comp";
-    const ys = pts.map((p) => (isComp ? p.eq : p.cumR));
-    const baseVal = isComp ? 1000 : 0;
+    const isUsd = eqScale === "comp" || eqScale === "fix";
+    const ys = pts.map(_metricVal);
+    const baseVal = isUsd ? stats.startBal : 0;
     const minY = Math.min(baseVal, ...ys);
     const maxY = Math.max(baseVal, ...ys);
-    const spanY = Math.max(isComp ? 50 : 2, maxY - minY);
+    const spanY = Math.max(isUsd ? Math.max(20, stats.startBal * 0.05) : 2, maxY - minY);
     const yMin = minY - spanY * 0.06;
     const yMax = maxY + spanY * 0.08;
 
@@ -202,25 +328,24 @@
     const xOf = (t) => padL + ((t - t0) / (t1 - t0)) * plotW;
     const yOf = (v) => padT + (1 - (v - yMin) / (yMax - yMin)) * plotH;
 
-    const pathD = pts.map((p, i) => `${i === 0 ? "M" : "L"}${xOf(p.exT).toFixed(1)},${yOf(isComp ? p.eq : p.cumR).toFixed(1)}`).join(" ");
+    const pathD = pts.map((p, i) => `${i === 0 ? "M" : "L"}${xOf(p.exT).toFixed(1)},${yOf(_metricVal(p)).toFixed(1)}`).join(" ");
     const baseY = yOf(baseVal);
-    const areaD = `M${xOf(pts[0].exT).toFixed(1)},${baseY.toFixed(1)} ${pts.map((p) => `L${xOf(p.exT).toFixed(1)},${yOf(isComp ? p.eq : p.cumR).toFixed(1)}`).join(" ")} L${xOf(pts[pts.length - 1].exT).toFixed(1)},${baseY.toFixed(1)} Z`;
+    const areaD = `M${xOf(pts[0].exT).toFixed(1)},${baseY.toFixed(1)} ${pts.map((p) => `L${xOf(p.exT).toFixed(1)},${yOf(_metricVal(p)).toFixed(1)}`).join(" ")} L${xOf(pts[pts.length - 1].exT).toFixed(1)},${baseY.toFixed(1)} Z`;
 
-    const isPositive = (isComp ? stats.finalEq >= 1000 : stats.totalR >= 0);
+    const finalMetric = eqScale === "comp" ? stats.finalComp : (eqScale === "fix" ? stats.finalFix : stats.totalR);
+    const isPositive = finalMetric >= baseVal;
     const strokeCol = isPositive ? "#10b981" : "#ef4444";
     const fillId = isPositive ? "eqGradPos" : "eqGradNeg";
 
-    // Horizontal grid ticks (4 lines)
     let gridHtml = "";
     for (let i = 0; i <= 4; i++) {
       const val = yMin + ((yMax - yMin) * i) / 4;
       const gy = yOf(val);
-      const lbl = isComp ? `$${Math.round(val).toLocaleString()}` : `${val >= 0 ? "+" : ""}${val.toFixed(0)}R`;
+      const lbl = isUsd ? fmtUsdAxis(val) : `${val >= 0 ? "+" : ""}${val.toFixed(0)}R`;
       gridHtml += `<line x1="${padL}" y1="${gy.toFixed(1)}" x2="${W - padR}" y2="${gy.toFixed(1)}" stroke="rgba(255,255,255,0.06)" />`;
       gridHtml += `<text x="${padL - 8}" y="${(gy + 3.5).toFixed(1)}" text-anchor="end" fill="#6b7280" font-size="10" font-family="JetBrains Mono,monospace">${lbl}</text>`;
     }
 
-    // 2022 vertical marker
     let splitHtml = "";
     if (SPLIT_2022 > t0 && SPLIT_2022 < t1) {
       const sx = xOf(SPLIT_2022);
@@ -230,7 +355,6 @@
       `;
     }
 
-    // Smart X-axis labels (Years / Months / Days depending on active zoom!)
     let yrHtml = "";
     if (eqYear === "ALL") {
       const startYr = new Date(t0 * 1000).getUTCFullYear();
@@ -255,11 +379,16 @@
       }
     }
 
-    // Drawdown SVG underneath
-    const dds = pts.map((p) => (isComp ? p.ddPct : p.ddR));
-    const minDd = Math.min(isComp ? -5 : -2, ...dds);
+    const dds = pts.map(_ddVal);
+    const minDd = Math.min(eqScale === "comp" ? -5 : (eqScale === "fix" ? -Math.max(20, stats.fixRiskUsd * 2) : -2), ...dds);
     const ddY = (v) => 8 + (v / minDd) * (DD_H - 18);
-    const ddArea = `M${xOf(pts[0].exT).toFixed(1)},8 ${pts.map((p) => `L${xOf(p.exT).toFixed(1)},${ddY(isComp ? p.ddPct : p.ddR).toFixed(1)}`).join(" ")} L${xOf(pts[pts.length - 1].exT).toFixed(1)},8 Z`;
+    const ddArea = `M${xOf(pts[0].exT).toFixed(1)},8 ${pts.map((p) => `L${xOf(p.exT).toFixed(1)},${ddY(_ddVal(p)).toFixed(1)}`).join(" ")} L${xOf(pts[pts.length - 1].exT).toFixed(1)},8 Z`;
+    const ddMaxTxt = eqScale === "comp"
+      ? `max ${stats.maxDdCompPct.toFixed(1)}%`
+      : (eqScale === "fix" ? `max ${fmtUsd(stats.maxDdFixUsd)} (${stats.maxDdFixPct.toFixed(1)}%)` : `max ${stats.maxDdR.toFixed(1)}R`);
+    const ddAxisTxt = eqScale === "comp"
+      ? `${minDd.toFixed(0)}%`
+      : (eqScale === "fix" ? fmtUsdAxis(minDd) : `${minDd.toFixed(0)}R`);
 
     return `
       <div class="eq-chart-wrap" id="eqChartWrap">
@@ -284,19 +413,37 @@
           ${yrHtml}
         </svg>
         <div class="eq-tooltip hidden" id="eqTooltip"></div>
-        <div class="eq-dd-label">Drawdown (${isComp ? `max ${stats.maxDdPct.toFixed(1)}%` : `max ${stats.maxDdR.toFixed(1)}R`})</div>
+        <div class="eq-dd-label">Drawdown (${ddMaxTxt})</div>
         <svg viewBox="0 0 ${W} ${DD_H}" class="eq-dd-svg" preserveAspectRatio="none">
           <line x1="${padL}" y1="8" x2="${W - padR}" y2="8" stroke="rgba(255,255,255,0.12)" />
           <path d="${ddArea}" fill="rgba(239,68,68,0.22)" stroke="rgba(239,68,68,0.65)" stroke-width="1.2" />
-          <text x="${padL - 8}" y="${DD_H - 12}" text-anchor="end" fill="#ef4444" font-size="9.5" font-family="JetBrains Mono,monospace">${isComp ? `${minDd.toFixed(0)}%` : `${minDd.toFixed(0)}R`}</text>
+          <text x="${padL - 8}" y="${DD_H - 12}" text-anchor="end" fill="#ef4444" font-size="9.5" font-family="JetBrains Mono,monospace">${ddAxisTxt}</text>
         </svg>
+      </div>
+    `;
+  }
+
+  function accountControlsHtml() {
+    const riskBtns = [0.5, 1, 2]
+      .map((rp) => `<button type="button" class="rs-chip ${eqRiskPct === rp ? "active" : ""}" data-eq-risk="${rp}">${rp}%</button>`)
+      .join("");
+    return `
+      <span class="eq-ctrl-lbl eq-spacer">Start $</span>
+      <input type="number" id="eqStartBalInp" class="eq-num-input" min="50" max="10000000" step="100" value="${eqStartBal}" aria-label="Starting balance USD" />
+      <span class="eq-ctrl-lbl eq-spacer">Risk</span>
+      <div class="rs-sym-group">${riskBtns}</div>
+      <span class="eq-ctrl-lbl eq-spacer">Scale</span>
+      <div class="rs-sym-group">
+        <button type="button" class="rs-chip ${eqScale === "comp" ? "active" : ""}" data-eq-scale="comp">$ Comp</button>
+        <button type="button" class="rs-chip ${eqScale === "fix" ? "active" : ""}" data-eq-scale="fix">$ Fixed</button>
+        <button type="button" class="rs-chip ${eqScale === "r" ? "active" : ""}" data-eq-scale="r">Cum R</button>
       </div>
     `;
   }
 
   function renderEquity(container) {
     if (eqLoading) {
-      container.innerHTML = `${headerHtml()}<div class="rs-empty">Loading equity curves…</div>`;
+      container.innerHTML = `${headerHtml()}<div class="rs-empty">Loading ${eqTf} equity dataset…</div>`;
       bindEvents(container);
       return;
     }
@@ -307,11 +454,11 @@
     }
 
     const stats = computeSeries(eqData.trades || []);
-    const isComp = eqScale === "comp";
     const assetMarkets = eqData.assetMarkets || {};
     const allAssets = eqData.assets || [];
     const visAssets = eqMarket === "ALL" ? allAssets : allAssets.filter((s) => (assetMarkets[s] || "crypto") === eqMarket);
     if (eqCoin !== "ALL" && !visAssets.includes(eqCoin)) eqCoin = "ALL";
+
     const mktBtns = [
       ["ALL", `ALL ${allAssets.length}`],
       ["crypto", "Crypto"],
@@ -319,29 +466,18 @@
       ["commodity", "Commodity"],
       ["index", "Index"],
     ].map(([k, lbl]) => `<button type="button" class="rs-chip ${eqMarket === k ? "active" : ""}" data-eq-mkt="${k}">${lbl}</button>`).join("");
-    const coinBtns = ["ALL", ...visAssets].map((c) => `<button type="button" class="rs-chip ${eqCoin === c ? "active" : ""}" data-eq-coin="${c}">${c === "ALL" ? `ALL ${visAssets.length}` : c.replace("USDT", "").replace("USD", "")}</button>`).join("");
-    const setupBtns = [
-      ["dbl_ichi", "Dbl Ichi ★"],
-      ["all5_align", "All-5 Align ★"],
-      ["double_pinch", "Dbl Pinch"],
-      ["kumobo_base", "KumoBO Base ★"],
-      ["kumobo_mid", "KumoBO Low-DD"],
-      ["futsqueeze", "FutSqueeze"],
-      ["futtwist", "FutTwist"],
-      ["combined", "Combined"],
-      ["proj_tips", "Proj Tips ★"],
-      ["bermuda", "Bermuda"],
-      ["flats", "Flats (SpanB ★)"],
-    ].map(([k, lbl]) => `<button type="button" class="rs-chip ${eqSetup === k ? "active" : ""}" data-eq-setup="${k}">${lbl}</button>`).join("");
-    const exitBtns = [
-      ["kumo_trail", "Kumo Trail"],
-      ["kijun_trail", "Kijun Trail"],
-      ["fixed_1_2", "Fixed 1:2"],
-    ].map(([k, lbl]) => `<button type="button" class="rs-chip ${eqExit === k ? "active" : ""}" data-eq-exit="${k}">${lbl}</button>`).join("");
-
-    const kindLabel = (k) => ({ dbl_ichi: "DblIchi", all5_align: "All5", double_pinch: "Pinch", kumobo_base: "KumoBO*", kumobo_mid: "KumoDD", futsqueeze: "Squeeze", futtwist: "Twist", proj_tips: "Tip", bermuda: "Bermuda", flats: "Flat" }[k] || k);
+    const coinBtns = ["ALL", ...visAssets]
+      .map((c) => `<button type="button" class="rs-chip ${eqCoin === c ? "active" : ""}" data-eq-coin="${c}">${c === "ALL" ? `ALL ${visAssets.length}` : shortSym(c)}</button>`)
+      .join("");
+    const setupBtns = SETUP_LIST
+      .map(([k, lbl]) => `<button type="button" class="rs-chip ${eqSetup === k ? "active" : ""}" data-eq-setup="${k}">${lbl}</button>`)
+      .join("");
+    const exitBtns = EXIT_LIST
+      .map(([k, lbl]) => `<button type="button" class="rs-chip ${eqExit === k ? "active" : ""}" data-eq-exit="${k}">${lbl}</button>`)
+      .join("");
     const tfBtns = ["15m", "1h", "4h", "1d", "1w", "4h+1d"]
-      .map((tf) => `<button type="button" class="rs-chip ${eqTf === tf ? "active" : ""}" data-eq-tf="${tf}">${tf}</button>`).join("");
+      .map((tf) => `<button type="button" class="rs-chip ${eqTf === tf ? "active" : ""}" data-eq-tf="${tf}">${tf}</button>`)
+      .join("");
 
     if (eqYear !== "ALL" && !stats.years.includes(Number(eqYear))) {
       eqYear = "ALL";
@@ -356,10 +492,24 @@
       : (eqMonth === "ALL" ? `${eqYear}` : `${MONTH_NAMES[Number(eqMonth) - 1]} ${eqYear}`);
 
     const yearlyHtml = stats.yearlyRows.map((y) => {
-      const totVal = isComp ? `${y.retPct >= 0 ? "+" : ""}${y.retPct.toFixed(1)}%` : `${y.totalR >= 0 ? "+" : ""}${y.totalR.toFixed(1)}R`;
-      const moVal = isComp ? `${y.avgMoPct >= 0 ? "+" : ""}${y.avgMoPct.toFixed(2)}%` : `${y.avgMoR >= 0 ? "+" : ""}${y.avgMoR.toFixed(2)}R`;
-      const ddVal = isComp ? `${y.maxDdPct.toFixed(1)}%` : `${y.maxDdR.toFixed(1)}R`;
-      const cls = (isComp ? y.retPct : y.totalR) >= 0 ? "up" : "down";
+      let totVal, moVal, ddVal, isPos;
+      if (eqScale === "comp") {
+        totVal = `${fmtUsd(y.finalComp)} (${y.retCompPct >= 0 ? "+" : ""}${y.retCompPct.toFixed(0)}%)`;
+        moVal = `${y.avgMoCompPct >= 0 ? "+" : ""}${y.avgMoCompPct.toFixed(2)}%`;
+        ddVal = `${y.maxDdCompPct.toFixed(1)}%`;
+        isPos = y.retCompPct >= 0;
+      } else if (eqScale === "fix") {
+        totVal = `${fmtUsd(y.finalFix)} (${fmtUsd(y.finalFix - y.startBal, true)})`;
+        moVal = `${fmtUsd(y.avgMoFixUsd, true)}/mo`;
+        ddVal = `${fmtUsd(y.maxDdFixUsd)}`;
+        isPos = y.finalFix >= y.startBal;
+      } else {
+        totVal = `${y.totalR >= 0 ? "+" : ""}${y.totalR.toFixed(1)}R`;
+        moVal = `${y.avgMoR >= 0 ? "+" : ""}${y.avgMoR.toFixed(2)}R`;
+        ddVal = `${y.maxDdR.toFixed(1)}R`;
+        isPos = y.totalR >= 0;
+      }
+      const cls = isPos ? "up" : "down";
       const activeCls = eqYear === String(y.year) ? " active" : "";
       return `
         <tr class="eq-year-row${activeCls}" data-eq-yr-row="${y.year}" title="Click to filter curve to ${y.year}">
@@ -381,14 +531,25 @@
         </div>
         <div class="rs-table-scroll">
           <table class="rs-table rs-clickable">
-            <thead><tr><th>Month</th><th>Trades</th><th>Win%</th><th>Return</th><th>Max DD</th></tr></thead>
+            <thead><tr><th>Month</th><th>Trades</th><th>Win%</th><th>PnL / Return</th><th>Max DD</th></tr></thead>
             <tbody>
               ${stats.monthlyRows.map((m) => {
-                const rv = isComp ? `${m.retPct >= 0 ? "+" : ""}${m.retPct.toFixed(1)}%` : `${m.totalR >= 0 ? "+" : ""}${m.totalR.toFixed(2)}R`;
-                const dv = isComp ? `${m.maxDdPct.toFixed(1)}%` : `${m.maxDdR.toFixed(1)}R`;
-                const cl = (isComp ? m.retPct : m.totalR) >= 0 ? "up" : "down";
+                let rv, dv, isPos;
+                if (eqScale === "comp") {
+                  rv = `${m.retCompPct >= 0 ? "+" : ""}${m.retCompPct.toFixed(1)}% (${fmtUsd(m.finalComp - m.startBal, true)})`;
+                  dv = `${m.maxDdCompPct.toFixed(1)}%`;
+                  isPos = m.retCompPct >= 0;
+                } else if (eqScale === "fix") {
+                  rv = `${fmtUsd(m.finalFix - m.startBal, true)} (${m.totalR >= 0 ? "+" : ""}${m.totalR.toFixed(1)}R)`;
+                  dv = `${fmtUsd(m.maxDdFixUsd)}`;
+                  isPos = m.finalFix >= m.startBal;
+                } else {
+                  rv = `${m.totalR >= 0 ? "+" : ""}${m.totalR.toFixed(2)}R`;
+                  dv = `${m.maxDdR.toFixed(1)}R`;
+                  isPos = m.totalR >= 0;
+                }
                 const ac = eqMonth === String(m.month) ? " active" : "";
-                return `<tr class="eq-year-row${ac}" data-eq-mo-row="${m.month}"><td class="mono"><strong>${MONTH_NAMES[m.month - 1]}</strong></td><td class="mono">${m.n}</td><td class="mono">${m.wr.toFixed(1)}%</td><td class="${cl}"><strong>${rv}</strong></td><td class="down">${dv}</td></tr>`;
+                return `<tr class="eq-year-row${ac}" data-eq-mo-row="${m.month}"><td class="mono"><strong>${MONTH_NAMES[m.month - 1]}</strong></td><td class="mono">${m.n}</td><td class="mono">${m.wr.toFixed(1)}%</td><td class="${isPos ? "up" : "down"}"><strong>${rv}</strong></td><td class="down">${dv}</td></tr>`;
               }).join("")}
             </tbody>
           </table>
@@ -396,12 +557,36 @@
       </div>
     ` : "";
 
-    const totalTxt = isComp
-      ? `$${Math.round(stats.finalEq).toLocaleString()} <span class="rs-kpi-inline">(${stats.retPct >= 0 ? "+" : ""}${stats.retPct.toFixed(0)}%)</span>`
-      : `${stats.totalR >= 0 ? "+" : ""}${stats.totalR.toFixed(1)}R`;
-    const avgMoTxt = isComp
-      ? `${stats.avgMoPct >= 0 ? "+" : ""}${stats.avgMoPct.toFixed(2)}% / mo`
-      : `${stats.avgMoR >= 0 ? "+" : ""}${stats.avgMoR.toFixed(2)}R / mo`;
+    let kpiTitle, kpiVal, kpiSub, kpiPos, moValTxt, ddValTxt, ddSubTxt, yrModeLbl;
+    const startTag = fmtUsd(stats.startBal);
+    if (eqScale === "comp") {
+      kpiTitle = `Final Equity (${startTag}, ${eqRiskPct}% Comp) · ${periodLabel}`;
+      kpiVal = `${fmtUsd(stats.finalComp)} <span class="rs-kpi-inline">(${stats.retCompPct >= 0 ? "+" : ""}${stats.retCompPct.toFixed(0)}%)</span>`;
+      kpiSub = `Fixed $${Math.round(stats.fixRiskUsd)}/R: ${fmtUsd(stats.finalFix)} · avg ${fmtSign(stats.avgR, 3)}R`;
+      kpiPos = stats.finalComp >= stats.startBal;
+      moValTxt = `${stats.avgMoCompPct >= 0 ? "+" : ""}${stats.avgMoCompPct.toFixed(2)}% / mo`;
+      ddValTxt = `${stats.maxDdCompPct.toFixed(1)}%`;
+      ddSubTxt = `peak-to-trough (${fmtUsd(stats.maxDdCompUsd)})`;
+      yrModeLbl = `${eqRiskPct}% Comp · standalone ${startTag}/yr`;
+    } else if (eqScale === "fix") {
+      kpiTitle = `Final Equity (${startTag}, $${Math.round(stats.fixRiskUsd)}/R Fixed) · ${periodLabel}`;
+      kpiVal = `${fmtUsd(stats.finalFix)} <span class="rs-kpi-inline">(${fmtUsd(stats.finalFix - stats.startBal, true)})</span>`;
+      kpiSub = `${stats.totalR >= 0 ? "+" : ""}${stats.totalR.toFixed(1)}R · avg ${fmtSign(stats.avgR, 3)}R / trade`;
+      kpiPos = stats.finalFix >= stats.startBal;
+      moValTxt = `${fmtUsd(stats.avgMoFixUsd, true)} / mo`;
+      ddValTxt = `${fmtUsd(stats.maxDdFixUsd)}`;
+      ddSubTxt = `${stats.maxDdFixPct.toFixed(1)}% from peak · ${stats.maxDdR.toFixed(1)}R`;
+      yrModeLbl = `Fixed $${Math.round(stats.fixRiskUsd)}/R · standalone ${startTag}/yr`;
+    } else {
+      kpiTitle = `Total Return · ${periodLabel}`;
+      kpiVal = `${stats.totalR >= 0 ? "+" : ""}${stats.totalR.toFixed(1)}R`;
+      kpiSub = `Fixed ${startTag}: ${fmtUsd(stats.finalFix)} · avg ${fmtSign(stats.avgR, 3)}R`;
+      kpiPos = stats.totalR >= 0;
+      moValTxt = `${stats.avgMoR >= 0 ? "+" : ""}${stats.avgMoR.toFixed(2)}R / mo`;
+      ddValTxt = `${stats.maxDdR.toFixed(1)}R`;
+      ddSubTxt = `R/DD: ${stats.rDd.toFixed(1)}x`;
+      yrModeLbl = "Cum R";
+    }
 
     container.innerHTML = `
       ${headerHtml()}
@@ -424,11 +609,7 @@
           <div class="rs-sym-group eq-scroll-group">${tfBtns}</div>
           <span class="eq-ctrl-lbl eq-spacer">Exit</span>
           <div class="rs-sym-group eq-scroll-group">${exitBtns}</div>
-          <span class="eq-ctrl-lbl eq-spacer">Scale</span>
-          <div class="rs-sym-group">
-            <button type="button" class="rs-chip ${eqScale === "r" ? "active" : ""}" data-eq-scale="r">Cum R</button>
-            <button type="button" class="rs-chip ${eqScale === "comp" ? "active" : ""}" data-eq-scale="comp">1% Comp</button>
-          </div>
+          ${accountControlsHtml()}
           <span class="eq-ctrl-lbl eq-spacer">Period</span>
           <select id="eqYearSel" class="eq-select" aria-label="Year">${yearOpts}</select>
           <select id="eqMonthSel" class="eq-select" aria-label="Month">${monthOpts}</select>
@@ -438,19 +619,19 @@
 
       <div class="rs-kpi-grid">
         <div class="rs-kpi">
-          <div class="rs-kpi-k">${isComp ? "Final Equity ($1K)" : "Total Return"} · ${periodLabel}</div>
-          <div class="rs-kpi-v ${(isComp ? stats.finalEq >= 1000 : stats.totalR >= 0) ? "up" : "down"}">${totalTxt}</div>
-          <div class="rs-kpi-s">avg ${fmtSign(stats.avgR, 3)}R / trade</div>
+          <div class="rs-kpi-k">${kpiTitle}</div>
+          <div class="rs-kpi-v ${kpiPos ? "up" : "down"}">${kpiVal}</div>
+          <div class="rs-kpi-s">${kpiSub}</div>
         </div>
         <div class="rs-kpi">
           <div class="rs-kpi-k">Avg Monthly</div>
-          <div class="rs-kpi-v ${(isComp ? stats.avgMoPct : stats.avgMoR) >= 0 ? "up" : "down"}">${avgMoTxt}</div>
+          <div class="rs-kpi-v ${kpiPos ? "up" : "down"}">${moValTxt}</div>
           <div class="rs-kpi-s">over ${stats.totalMonths} active mo</div>
         </div>
         <div class="rs-kpi">
           <div class="rs-kpi-k">Max Drawdown</div>
-          <div class="rs-kpi-v down">${isComp ? `${stats.maxDdPct.toFixed(1)}%` : `${stats.maxDdR.toFixed(1)}R`}</div>
-          <div class="rs-kpi-s">peak-to-trough</div>
+          <div class="rs-kpi-v down">${ddValTxt}</div>
+          <div class="rs-kpi-s">${ddSubTxt}</div>
         </div>
         <div class="rs-kpi">
           <div class="rs-kpi-k">Win Rate / PF</div>
@@ -470,7 +651,7 @@
 
       <div class="rs-panel">
         <div class="eq-panel-hdr">
-          <div class="rs-panel-title">Yearly Performance (${isComp ? "1% Comp · standalone/yr" : "Cum R"})</div>
+          <div class="rs-panel-title">Yearly Performance (${yrModeLbl})</div>
           <span class="eq-panel-hint">Tap a year to zoom curve</span>
         </div>
         <div class="rs-table-scroll">
@@ -481,22 +662,24 @@
         </div>
       </div>
 
-      <div class="rs-foot">${eqData.feeNote} · Updated ${eqData.generatedAt}</div>
+      <div class="rs-foot">${eqData.feeNote} · Updated ${eqData.generatedAt} · Note: gap-slippage, funding/swaps &amp; live spread widening are not modeled</div>
     `;
 
     bindEvents(container);
-    // Attach crisp hover tooltip to SVG
+
+    // Interactive SVG crosshair tooltip (mouse + touch)
     const svg = container.querySelector("#eqMainSvg");
     const tip = container.querySelector("#eqTooltip");
     const cx = container.querySelector("#eqCrossX");
     const dot = container.querySelector("#eqCrossDot");
     if (svg && tip && stats.pts.length) {
-      const W = 980, H = 260, padL = 56, padR = 16, padT = 18, padB = 22;
+      const W = 980, H = 260, padL = 62, padR = 16, padT = 18, padB = 22;
       const plotW = W - padL - padR, plotH = H - padT - padB;
-      const ys = stats.pts.map((p) => (isComp ? p.eq : p.cumR));
-      const baseVal = isComp ? 1000 : 0;
+      const isUsd = eqScale === "comp" || eqScale === "fix";
+      const ys = stats.pts.map(_metricVal);
+      const baseVal = isUsd ? stats.startBal : 0;
       const minY = Math.min(baseVal, ...ys), maxY = Math.max(baseVal, ...ys);
-      const spanY = Math.max(isComp ? 50 : 2, maxY - minY);
+      const spanY = Math.max(isUsd ? Math.max(20, stats.startBal * 0.05) : 2, maxY - minY);
       const yMin = minY - spanY * 0.06, yMax = maxY + spanY * 0.08;
       const t0 = stats.pts[0].exT, t1 = Math.max(t0 + 86400, stats.pts[stats.pts.length - 1].exT);
 
@@ -512,15 +695,18 @@
         }
         const p = stats.pts[best];
         const px = padL + ((p.exT - t0) / (t1 - t0)) * plotW;
-        const py = padT + (1 - ((isComp ? p.eq : p.cumR) - yMin) / (yMax - yMin)) * plotH;
+        const py = padT + (1 - (_metricVal(p) - yMin) / (yMax - yMin)) * plotH;
         cx.setAttribute("x1", px.toFixed(1));
         cx.setAttribute("x2", px.toFixed(1));
         dot.setAttribute("cx", px.toFixed(1));
         dot.setAttribute("cy", py.toFixed(1));
         tip.classList.remove("hidden");
-        const valTxt = isComp ? `$${Math.round(p.eq).toLocaleString()} (DD ${p.ddPct.toFixed(1)}%)` : `${p.cumR >= 0 ? "+" : ""}${p.cumR.toFixed(2)}R (DD ${p.ddR.toFixed(1)}R)`;
-        tip.innerHTML = `<strong>${fmtDate(p.exT)}</strong> · ${p.sym.replace("USDT", "").replace("USD", "")}<br/>${p.isLong ? "LONG" : "SHORT"} ${kindLabel(p.kind)} · <span class="${p.r > 0 ? "up" : "down"}">${fmtSign(p.r, 2)}R</span><br/>${valTxt}`;
-        const leftPct = Math.min(72, Math.max(4, (clientX - rect.left) / rect.width * 100));
+        let valTxt;
+        if (eqScale === "comp") valTxt = `${fmtUsd(p.eqComp)} (DD ${p.ddCompPct.toFixed(1)}%)`;
+        else if (eqScale === "fix") valTxt = `${fmtUsd(p.eqFix)} (DD ${fmtUsd(p.ddFixUsd)})`;
+        else valTxt = `${p.cumR >= 0 ? "+" : ""}${p.cumR.toFixed(2)}R (DD ${p.ddR.toFixed(1)}R)`;
+        tip.innerHTML = `<strong>${fmtDate(p.exT)}</strong> · ${shortSym(p.sym)}<br/>${p.isLong ? "LONG" : "SHORT"} ${SETUP_SHORT[p.kind] || p.kind} · <span class="${p.r > 0 ? "up" : "down"}">${fmtSign(p.r, 2)}R</span><br/>${valTxt}`;
+        const leftPct = Math.min(70, Math.max(4, ((clientX - rect.left) / rect.width) * 100));
         tip.style.left = `${leftPct}%`;
       };
       const hideTip = () => {
@@ -537,167 +723,230 @@
     }
   }
 
-  function renderSummary(d) {
-    const btc = d.assets.BTCUSD || {};
-    return `
-      <div class="rs-kpi-grid">
-        <div class="rs-kpi">
-          <div class="rs-kpi-k">Clean Trades (BTC)</div>
-          <div class="rs-kpi-v">${(btc.total || 0).toLocaleString()}</div>
-          <div class="rs-kpi-s">1m-exact fills · zero leaks</div>
-        </div>
-        <div class="rs-kpi">
-          <div class="rs-kpi-k">Clean ≥5R Bounces</div>
-          <div class="rs-kpi-v up">${btc.monster5RPct || 0}%</div>
-          <div class="rs-kpi-s">Modern ≥2022: ${btc.modern5RPct || 0}%</div>
-        </div>
-        <div class="rs-kpi">
-          <div class="rs-kpi-k">Blow-Through Rate</div>
-          <div class="rs-kpi-v down">${btc.blowthroughPct || 0}%</div>
-          <div class="rs-kpi-s">MAE ≥3 ATR & MFE &lt;1.5 ATR</div>
-        </div>
-        <div class="rs-kpi">
-          <div class="rs-kpi-k">Kept / Dropped</div>
-          <div class="rs-kpi-v">${d.keptCount} <span class="rs-muted">/ ${d.droppedCount}</span></div>
-          <div class="rs-kpi-s">Consistent in all 3 coins &amp; both eras</div>
-        </div>
-      </div>
+  function _computeCompareRows() {
+    const tfs = cmpTfScope === "ALL" ? NATIVE_TFS : [cmpTfScope];
+    const cacheKey = [cmpMarket, cmpCoin, cmpTfScope, eqStartBal, eqRiskPct, eqScale].join("|");
+    if (cacheKey === cmpCacheKey && cmpRowsCache.length) return cmpRowsCache;
 
-      <div class="rs-grid-3">
-        <div class="rs-panel">
-          <div class="rs-panel-title">✅ Core Winners</div>
-          <ul class="rs-clean-list">
-            <li><strong>4h Projected Cloud Tips + Sanyaku≥2:</strong> <strong>7/7 coins positive</strong> on Kumo Trail &amp; cap10 (+0.33R cap10, ≥2022 positive!).</li>
-            <li><strong>4h+1d Bermuda Sniper:</strong> Lowest SL rate (61.4%), positive in ≥2022 on Fixed &amp; Kumo.</li>
-            <li><strong>Flats (Ord≥2 + Sanyaku≥2):</strong> 7/7 coins positive with Kumo Trail (fat right tails).</li>
-          </ul>
+    const rows = [];
+    for (const tf of tfs) {
+      const payload = eqCache[tf];
+      if (!payload || !payload.trades) continue;
+      const raw = payload.trades;
+      for (const setup of COMPARE_SETUPS) {
+        for (const [exitMode] of EXIT_LIST) {
+          const trades = _filterAndDedupe(raw, cmpMarket, cmpCoin, setup, exitMode, null);
+          if (!trades.length) continue;
+          const m = _calcMetrics(trades);
+          const months = _activeMonths(trades);
+          const avgMoR = m.totalR / months;
+          const avgMoFixUsd = (m.finalFix - m.startBal) / months;
+          const avgMoCompPct = m.finalComp > 0 ? (Math.pow(m.finalComp / m.startBal, 1 / months) - 1) * 100 : -100;
+          const finalUsd = eqScale === "fix" ? m.finalFix : m.finalComp;
+          const avgMo = eqScale === "comp" ? avgMoCompPct : (eqScale === "fix" ? avgMoFixUsd : avgMoR);
+          const maxDdSort = eqScale === "comp" ? m.maxDdCompPct : (eqScale === "fix" ? m.maxDdFixUsd : m.maxDdR);
+          rows.push({
+            setup,
+            setupLabel: SETUP_LABEL[setup] || setup,
+            tf,
+            exit: exitMode,
+            exitLabel: EXIT_LABEL[exitMode] || exitMode,
+            n: m.n,
+            wr: m.wr,
+            avgR: m.avgR,
+            pf: m.pf,
+            totalR: m.totalR,
+            finalUsd,
+            finalComp: m.finalComp,
+            finalFix: m.finalFix,
+            avgMo,
+            avgMoR,
+            avgMoFixUsd,
+            avgMoCompPct,
+            maxDdSort,
+            maxDdR: m.maxDdR,
+            maxDdCompPct: m.maxDdCompPct,
+            maxDdFixUsd: m.maxDdFixUsd,
+            rDd: m.rDd,
+          });
+        }
+      }
+    }
+    cmpCacheKey = cacheKey;
+    cmpRowsCache = rows;
+    return rows;
+  }
+
+  function renderCompare(container) {
+    const { assets: allAssets, assetMarkets } = getKnownAssets();
+    const visAssets = cmpMarket === "ALL" ? allAssets : allAssets.filter((s) => (assetMarkets[s] || "crypto") === cmpMarket);
+    if (cmpCoin !== "ALL" && !visAssets.includes(cmpCoin)) cmpCoin = "ALL";
+
+    const mktBtns = [
+      ["ALL", `ALL ${allAssets.length || 24}`],
+      ["crypto", "Crypto"],
+      ["forex", "Forex"],
+      ["commodity", "Commodity"],
+      ["index", "Index"],
+    ].map(([k, lbl]) => `<button type="button" class="rs-chip ${cmpMarket === k ? "active" : ""}" data-cmp-mkt="${k}">${lbl}</button>`).join("");
+    const coinBtns = ["ALL", ...visAssets]
+      .map((c) => `<button type="button" class="rs-chip ${cmpCoin === c ? "active" : ""}" data-cmp-coin="${c}">${c === "ALL" ? `ALL ${visAssets.length || ""}`.trim() : shortSym(c)}</button>`)
+      .join("");
+    const tfBtns = [["ALL", "All 5 TFs"], ...NATIVE_TFS.map((t) => [t, t])]
+      .map(([k, lbl]) => `<button type="button" class="rs-chip ${cmpTfScope === k ? "active" : ""}" data-cmp-tf="${k}">${lbl}</button>`)
+      .join("");
+    const minBtns = [10, 30, 100]
+      .map((mn) => `<button type="button" class="rs-chip ${cmpMinTrades === mn ? "active" : ""}" data-cmp-min="${mn}">≥${mn}</button>`)
+      .join("");
+
+    const controlsHtml = `
+      <div class="rs-panel eq-controls-panel">
+        <div class="eq-ctrl-row">
+          <span class="eq-ctrl-lbl">Market</span>
+          <div class="rs-sym-group eq-scroll-group">${mktBtns}</div>
         </div>
-        <div class="rs-panel">
-          <div class="rs-panel-title">✕ What Failed (Killed)</div>
-          <ul class="rs-clean-list">
-            <li><strong>15m &amp; 1h:</strong> 0.08% fee eats -0.17R to -0.33R per trade (0/7 coins positive).</li>
-            <li><strong>Late tip touches (&gt; c.end):</strong> -0.146R (1/7 coins).</li>
-            <li><strong>Thick/Wide Bermudas (≥1.5/4 ATR):</strong> 83–85% stop-outs (-0.8R to -0.9R).</li>
-          </ul>
+        <div class="eq-ctrl-row">
+          <span class="eq-ctrl-lbl">Pair</span>
+          <div class="rs-sym-group eq-scroll-group">${coinBtns}</div>
         </div>
-        <div class="rs-panel">
-          <div class="rs-panel-title">🛡 4 Leaks Caught &amp; Fixed</div>
-          <ul class="rs-clean-list">
-            <li><strong>#1</strong> Pre-fill 1m TP/SL check (fake 61% → fixed).</li>
-            <li><strong>#2</strong> Unfilled near-miss inside EV (fake 89% → removed).</li>
-            <li><strong>#3</strong> Tip confirmation vs +26 projected cloud (fixed cleanly).</li>
-            <li><strong>#4</strong> HTF <code>00:00 UTC</code> bar-open leak (fixed to <code>bar_close</code>).</li>
-          </ul>
+        <div class="eq-ctrl-row eq-ctrl-row-wrap">
+          <span class="eq-ctrl-lbl">TF</span>
+          <div class="rs-sym-group eq-scroll-group">${tfBtns}</div>
+          <span class="eq-ctrl-lbl eq-spacer">Min N</span>
+          <div class="rs-sym-group">${minBtns}</div>
+          ${accountControlsHtml()}
         </div>
       </div>
     `;
-  }
 
-  function renderHighR(d) {
-    const assetRows = Object.entries(d.assets || {}).map(([sym, a]) => `
-      <tr>
-        <td class="mono"><strong>${sym}</strong></td>
-        <td>${a.total.toLocaleString()}</td>
-        <td class="up"><strong>${a.monster5RPct}%</strong> <span class="rs-muted">(${a.monster5R.toLocaleString()})</span></td>
-        <td class="up">${a.modern5RPct}%</td>
-        <td>${a.monster8RPct}%</td>
-        <td class="down">${a.blowthroughPct}%</td>
-        <td class="down">${a.modernBTPct}%</td>
-        <td>${a.mfe90Atr} ATR</td>
-      </tr>
-    `).join("");
+    if (cmpLoadingMsg) {
+      container.innerHTML = `${headerHtml()}${controlsHtml}<div class="rs-empty">${cmpLoadingMsg}</div>`;
+      bindEvents(container);
+      return;
+    }
+    if (cmpError) {
+      container.innerHTML = `${headerHtml()}${controlsHtml}<div class="rs-empty">Compare unavailable.<div class="rs-err">${cmpError}</div></div>`;
+      bindEvents(container);
+      return;
+    }
 
-    const tfBlocks = Object.entries(d.tfRates || {}).map(([sym, rows]) => {
-      const trs = rows.map((r) => `
-        <div class="rs-yr-row">
-          <span class="mono">${r.tf}</span>
-          <div class="rs-track"><div class="rs-fill up" style="width:${Math.min(100, r.r5Pct * 5).toFixed(1)}%"></div></div>
-          <span class="up">${r.r5Pct.toFixed(1)}%</span>
-          <span class="rs-muted">BT ${r.btPct.toFixed(1)}% (n=${r.n.toLocaleString()})</span>
-        </div>
-      `).join("");
-      return `<div class="rs-panel"><div class="rs-panel-title">${sym} · ≥5R Rate by TF</div>${trs}</div>`;
+    const allRows = _computeCompareRows();
+    const filtered = allRows.filter((r) => r.n >= cmpMinTrades);
+    const mult = cmpSortDir === "asc" ? 1 : -1;
+    filtered.sort((a, b) => {
+      const av = a[cmpSortKey];
+      const bv = b[cmpSortKey];
+      if (typeof av === "string") return av.localeCompare(bv) * mult;
+      return ((av || 0) - (bv || 0)) * mult;
+    });
+
+    const cols = [
+      ["setupLabel", "Strategy", "left"],
+      ["tf", "TF", "center"],
+      ["exitLabel", "Exit", "left"],
+      ["n", "n", "right"],
+      ["wr", "WR%", "right"],
+      ["avgR", "avgR", "right"],
+      ["pf", "PF", "right"],
+      ["totalR", "Total R", "right"],
+      ["finalUsd", `Final (${fmtUsd(eqStartBal)})`, "right"],
+      ["avgMo", "Avg/Mo", "right"],
+      ["maxDdSort", "Max DD", "right"],
+      ["rDd", "R/DD", "right"],
+    ];
+    const thHtml = cols.map(([key, lbl, align]) => {
+      const isAct = cmpSortKey === key;
+      const arrow = isAct ? (cmpSortDir === "desc" ? " ▼" : " ▲") : "";
+      return `<th class="cmp-th${isAct ? " active" : ""}" data-cmp-sort="${key}" style="text-align:${align}">${lbl}${arrow}</th>`;
     }).join("");
 
-    return `
-      <div class="rs-panel">
-        <div class="rs-panel-title">Base Rate: Clean Monster ≥5R vs Total Blow-Through</div>
-        <div class="rs-muted" style="font-size:12px">${d.definition}</div>
-        <div class="rs-table-scroll">
-          <table class="rs-table">
-            <thead>
-              <tr><th>Asset</th><th>Total</th><th>≥5R (All)</th><th>≥5R (≥2022)</th><th>≥8R</th><th>Blow-Thru (All)</th><th>BT (≥2022)</th><th>MFE p90</th></tr>
-            </thead>
-            <tbody>${assetRows}</tbody>
-          </table>
-        </div>
-      </div>
-      <div class="rs-grid-3">${tfBlocks}</div>
-    `;
-  }
-
-  function renderFeatures(d) {
-    const keptCards = (d.keptFeatures || []).map((f) => {
-      const barW = Math.max(0, Math.min(100, Math.abs(f.avgDMod) * 600));
-      const aRows = Object.entries(f.perAsset || {}).map(([sym, a]) => `
-        <div class="rs-fa-row">
-          <span class="rs-fa-sym">${sym.replace("USD", "")}</span>
-          <div class="rs-bpills">
-            <span class="rs-bpill best">≥5R: ${a.modWinMean}</span>
-            <span class="rs-bpill worst">BT: ${a.modLoseMean}</span>
-            <span class="rs-bpill">d=${fmtSign(a.dMod, 3)}</span>
-          </div>
-        </div>
-      `).join("");
+    const bodyHtml = filtered.map((r, idx) => {
+      const rCls = r.totalR >= 0 ? "up" : "down";
+      const usdCls = r.finalUsd >= eqStartBal ? "up" : "down";
+      const moTxt = eqScale === "comp"
+        ? `${r.avgMoCompPct >= 0 ? "+" : ""}${r.avgMoCompPct.toFixed(2)}%`
+        : (eqScale === "fix" ? `${fmtUsd(r.avgMoFixUsd, true)}` : `${r.avgMoR >= 0 ? "+" : ""}${r.avgMoR.toFixed(2)}R`);
+      const ddTxt = eqScale === "comp"
+        ? `${r.maxDdCompPct.toFixed(1)}%`
+        : (eqScale === "fix" ? `${fmtUsd(r.maxDdFixUsd)}` : `${r.maxDdR.toFixed(1)}R`);
+      const rankBadge = idx < 3 && cmpSortDir === "desc" && cmpSortKey !== "setupLabel" && cmpSortKey !== "exitLabel" && cmpSortKey !== "tf"
+        ? `<span class="cmp-rank cmp-rank-${idx + 1}">${idx + 1}</span>`
+        : `<span class="cmp-rank">${idx + 1}</span>`;
+      const pfTxt = r.pf >= 99 ? "∞" : r.pf.toFixed(2);
+      const rDdTxt = r.rDd >= 999 ? "∞" : r.rDd.toFixed(1);
       return `
-        <div class="rs-panel rs-feat-card">
-          <div class="rs-brow-top">
-            <span class="rs-feat-name"><span class="rs-star">★</span> ${f.label}</span>
-            <span class="rs-bev up">d=${fmtSign(f.avgDMod, 3)}</span>
-          </div>
-          <div class="rs-track"><div class="rs-fill up" style="width:${barW.toFixed(1)}%"></div></div>
-          <div class="rs-feat-sub">${f.category} &nbsp;·&nbsp; <strong>${f.direction}</strong> &nbsp;·&nbsp; All-time d=${fmtSign(f.avgDAll, 3)}</div>
-          <div class="rs-fa-list">${aRows}</div>
-        </div>
+        <tr class="eq-year-row" data-cmp-open="${r.setup}|${r.tf}|${r.exit}" title="Open in Equity Curve">
+          <td class="cmp-td-left">${rankBadge}<strong>${r.setupLabel}</strong></td>
+          <td class="mono" style="text-align:center"><span class="cmp-tf-pill">${r.tf}</span></td>
+          <td class="cmp-td-left rs-muted">${r.exitLabel}</td>
+          <td class="mono">${r.n.toLocaleString()}</td>
+          <td class="mono">${r.wr.toFixed(1)}%</td>
+          <td class="${r.avgR >= 0 ? "up" : "down"}">${fmtSign(r.avgR, 3)}R</td>
+          <td class="mono">${pfTxt}</td>
+          <td class="${rCls}"><strong>${r.totalR >= 0 ? "+" : ""}${r.totalR.toFixed(1)}R</strong></td>
+          <td class="${usdCls}"><strong>${fmtUsd(r.finalUsd)}</strong></td>
+          <td class="${rCls}">${moTxt}</td>
+          <td class="down">${ddTxt}</td>
+          <td class="${r.rDd >= 10 ? "up" : (r.rDd < 0 ? "down" : "")}"><strong>${rDdTxt}</strong></td>
+        </tr>
       `;
     }).join("");
 
-    const droppedRows = (d.droppedFeatures || []).map((f) => `
-      <span class="rs-bpill">${f.label} <span class="rs-muted">(${fmtSign(f.avgDMod, 2)})</span></span>
-    `).join("");
+    const topWinner = filtered[0];
+    const scopeTxt = cmpCoin !== "ALL"
+      ? `${cmpCoin}`
+      : (cmpMarket === "ALL" ? `All ${allAssets.length || 24} Assets` : `${cmpMarket.toUpperCase()} (${visAssets.length})`);
+    const sizingTxt = eqScale === "comp" ? `${eqRiskPct}% Comp` : (eqScale === "fix" ? `Fixed $${Math.round(eqStartBal * eqRiskPct / 100)}/R` : "Cum R");
 
-    return `
-      <div class="rs-grid-feat">${keptCards}</div>
-      <div class="rs-panel">
-        <div class="rs-brow-top" style="cursor:pointer" id="toggleDroppedBtn">
-          <span class="rs-panel-title" style="margin:0">Pruned / Noisy Features (${d.droppedCount})</span>
-          <span class="rs-muted" style="font-size:12px">${showDropped ? "Hide ▲" : "Show ▼"}</span>
+    container.innerHTML = `
+      ${headerHtml()}
+      ${controlsHtml}
+
+      <div class="rs-kpi-grid">
+        <div class="rs-kpi">
+          <div class="rs-kpi-k">Scope</div>
+          <div class="rs-kpi-v">${scopeTxt}</div>
+          <div class="rs-kpi-s">${filtered.length} / ${allRows.length} combos (≥${cmpMinTrades} trades)</div>
         </div>
-        ${showDropped ? `<div class="rs-bpills" style="margin-top:6px">${droppedRows}</div>` : ""}
+        <div class="rs-kpi">
+          <div class="rs-kpi-k">#1 by ${cols.find((c) => c[0] === cmpSortKey)?.[1] || cmpSortKey}</div>
+          <div class="rs-kpi-v up">${topWinner ? `${topWinner.setupLabel}` : "—"}</div>
+          <div class="rs-kpi-s">${topWinner ? `${topWinner.tf} · ${topWinner.exitLabel}` : "No combos"}</div>
+        </div>
+        <div class="rs-kpi">
+          <div class="rs-kpi-k">#1 Return (${fmtUsd(eqStartBal)})</div>
+          <div class="rs-kpi-v ${topWinner && topWinner.finalUsd >= eqStartBal ? "up" : "down"}">${topWinner ? fmtUsd(topWinner.finalUsd) : "—"}</div>
+          <div class="rs-kpi-s">${topWinner ? `${topWinner.totalR >= 0 ? "+" : ""}${topWinner.totalR.toFixed(1)}R · ${sizingTxt}` : ""}</div>
+        </div>
+        <div class="rs-kpi">
+          <div class="rs-kpi-k">#1 Risk-Adjusted</div>
+          <div class="rs-kpi-v">${topWinner ? `${topWinner.rDd >= 999 ? "∞" : topWinner.rDd.toFixed(1)} R/DD` : "—"}</div>
+          <div class="rs-kpi-s">${topWinner ? `WR ${topWinner.wr.toFixed(1)}% · PF ${topWinner.pf >= 99 ? "∞" : topWinner.pf.toFixed(2)}` : ""}</div>
+        </div>
       </div>
+
+      <div class="rs-panel">
+        <div class="eq-panel-hdr">
+          <div class="rs-panel-title">Strategy Leaderboard · ${scopeTxt}</div>
+          <span class="eq-panel-hint">Click header to sort · Tap row → Equity curve</span>
+        </div>
+        <div class="rs-table-scroll">
+          <table class="rs-table rs-clickable cmp-table">
+            <thead><tr>${thHtml}</tr></thead>
+            <tbody>${bodyHtml || `<tr><td colspan="12" class="rs-muted" style="text-align:center">No combos meet Min N ≥ ${cmpMinTrades}.</td></tr>`}</tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="rs-foot">Market-realistic round-trip fees (Crypto 0.08% · Forex 0.01% · Commodity/Index 0.02%) · Non-overlapping per symbol/TF · Zero-leak bar-close</div>
     `;
+
+    bindEvents(container);
   }
 
-  function paint(container) {
-    if (activeTab === "equity") {
-      renderEquity(container);
-      return;
-    }
-    if (loading) {
-      container.innerHTML = `${headerHtml()}<div class="rs-empty">Loading research summary…</div>`;
-      bindEvents(container);
-      return;
-    }
-    if (loadError || !data) {
-      container.innerHTML = `${headerHtml()}<div class="rs-empty">No research summary yet.<div class="rs-err">${loadError || ""}</div></div>`;
-      bindEvents(container);
-      return;
-    }
-    const body = activeTab === "highr"
-      ? renderHighR(data)
-      : (activeTab === "features" ? renderFeatures(data) : renderSummary(data));
-    container.innerHTML = `${headerHtml()}${body}<div class="rs-foot">Updated ${data.generatedAt}</div>`;
-    bindEvents(container);
+  function renderActive(container) {
+    if (activeTab === "compare") renderCompare(container);
+    else renderEquity(container);
   }
 
   function bindEvents(container) {
@@ -707,6 +956,33 @@
         App.renderStats(container, false);
       });
     });
+
+    // Shared account controls
+    const balInp = container.querySelector("#eqStartBalInp");
+    if (balInp) {
+      balInp.addEventListener("change", () => {
+        const v = Math.max(50, Math.min(1e7, Number(balInp.value) || 1000));
+        eqStartBal = v;
+        cmpCacheKey = "";
+        renderActive(container);
+      });
+    }
+    container.querySelectorAll("[data-eq-risk]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        eqRiskPct = Number(btn.getAttribute("data-eq-risk")) || 1;
+        cmpCacheKey = "";
+        renderActive(container);
+      });
+    });
+    container.querySelectorAll("[data-eq-scale]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        eqScale = btn.getAttribute("data-eq-scale");
+        cmpCacheKey = "";
+        renderActive(container);
+      });
+    });
+
+    // Equity tab controls
     container.querySelectorAll("[data-eq-mkt]").forEach((btn) => {
       btn.addEventListener("click", () => { eqMarket = btn.getAttribute("data-eq-mkt"); eqCoin = "ALL"; renderEquity(container); });
     });
@@ -727,9 +1003,6 @@
         if (eqCache[eqTf]) { eqData = eqCache[eqTf]; eqError = null; renderEquity(container); return; }
         await loadEquityTf(container, eqTf, false);
       });
-    });
-    container.querySelectorAll("[data-eq-scale]").forEach((btn) => {
-      btn.addEventListener("click", () => { eqScale = btn.getAttribute("data-eq-scale"); renderEquity(container); });
     });
     const yrSel = container.querySelector("#eqYearSel");
     if (yrSel) yrSel.addEventListener("change", () => { eqYear = yrSel.value; if (eqYear === "ALL") eqMonth = "ALL"; renderEquity(container); });
@@ -752,8 +1025,56 @@
         renderEquity(container);
       });
     });
-    const td = container.querySelector("#toggleDroppedBtn");
-    if (td) td.addEventListener("click", () => { showDropped = !showDropped; paint(container); });
+
+    // Compare tab controls
+    container.querySelectorAll("[data-cmp-mkt]").forEach((btn) => {
+      btn.addEventListener("click", () => { cmpMarket = btn.getAttribute("data-cmp-mkt"); cmpCoin = "ALL"; cmpCacheKey = ""; renderCompare(container); });
+    });
+    container.querySelectorAll("[data-cmp-coin]").forEach((btn) => {
+      btn.addEventListener("click", () => { cmpCoin = btn.getAttribute("data-cmp-coin"); cmpCacheKey = ""; renderCompare(container); });
+    });
+    container.querySelectorAll("[data-cmp-tf]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        cmpTfScope = btn.getAttribute("data-cmp-tf");
+        cmpCacheKey = "";
+        await ensureCompareData(container, false);
+      });
+    });
+    container.querySelectorAll("[data-cmp-min]").forEach((btn) => {
+      btn.addEventListener("click", () => { cmpMinTrades = Number(btn.getAttribute("data-cmp-min")) || 30; renderCompare(container); });
+    });
+    container.querySelectorAll("[data-cmp-sort]").forEach((th) => {
+      th.addEventListener("click", () => {
+        const key = th.getAttribute("data-cmp-sort");
+        if (cmpSortKey === key) cmpSortDir = cmpSortDir === "desc" ? "asc" : "desc";
+        else {
+          cmpSortKey = key;
+          cmpSortDir = (key === "setupLabel" || key === "exitLabel" || key === "tf") ? "asc" : "desc";
+        }
+        renderCompare(container);
+      });
+    });
+    container.querySelectorAll("[data-cmp-open]").forEach((tr) => {
+      tr.addEventListener("click", async () => {
+        const [setup, tf, exit] = tr.getAttribute("data-cmp-open").split("|");
+        eqMarket = cmpMarket;
+        eqCoin = cmpCoin;
+        eqSetup = setup;
+        eqTf = tf;
+        eqExit = exit;
+        eqYear = "ALL";
+        eqMonth = "ALL";
+        activeTab = "equity";
+        if (eqCache[tf]) {
+          eqData = eqCache[tf];
+          eqError = null;
+          renderEquity(container);
+        } else {
+          await loadEquityTf(container, tf, false);
+        }
+      });
+    });
+
     const ref = container.querySelector("#pStatsRefreshBtn");
     if (ref) ref.addEventListener("click", () => App.renderStats(container, true));
     const close = container.querySelector("#rsCloseBtn");
@@ -767,6 +1088,7 @@
       const payload = await App.api.getEquity(tf);
       eqCache[tf] = payload;
       eqData = payload;
+      cmpCacheKey = "";
     } catch (err) {
       eqError = err.message || `Missing equity curves for ${tf}`;
     } finally {
@@ -775,16 +1097,39 @@
     }
   }
 
-  App.renderStats = async function renderStats(container, force = false) {
-    if (!container) return;
-    if (activeTab === "equity") {
-      await loadEquityTf(container, eqTf, force);
+  async function ensureCompareData(container, force = false) {
+    const needed = (cmpTfScope === "ALL" ? NATIVE_TFS : [cmpTfScope]).filter((tf) => force || !eqCache[tf]);
+    if (!needed.length) {
+      cmpLoadingMsg = "";
+      cmpError = null;
+      renderCompare(container);
       return;
     }
-    if (!force && (data || loadError)) { paint(container); return; }
-    loading = true; loadError = null; paint(container);
-    try { data = await App.api.getResearch(); }
-    catch (err) { loadError = err.message || "Missing research summary"; }
-    finally { loading = false; paint(container); }
+    cmpError = null;
+    try {
+      for (let i = 0; i < needed.length; i++) {
+        const tf = needed[i];
+        cmpLoadingMsg = `Loading ${i + 1}/${needed.length} timeframes (${tf})…`;
+        renderCompare(container);
+        const payload = await App.api.getEquity(tf);
+        eqCache[tf] = payload;
+        if (!eqData && tf === eqTf) eqData = payload;
+      }
+      cmpCacheKey = "";
+    } catch (err) {
+      cmpError = err.message || "Failed to load timeframe datasets";
+    } finally {
+      cmpLoadingMsg = "";
+      renderCompare(container);
+    }
+  }
+
+  App.renderStats = async function renderStats(container, force = false) {
+    if (!container) return;
+    if (activeTab === "compare") {
+      await ensureCompareData(container, force);
+      return;
+    }
+    await loadEquityTf(container, eqTf, force);
   };
 })(window);

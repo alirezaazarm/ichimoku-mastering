@@ -8,9 +8,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
 
-from trade_analysis import phase25_report_path, phase2_report_path, summary_path_for
 from trade_analysis.equity_curve import equity_report_path
-from trade_analysis.high_r_anatomy import report_path as research_summary_path
 from trade_analysis.ichimoku_exits import compute_chart_positions, exits_report_path
 from trade_ichimoku import extract_bermudas, extract_flats, extract_tips
 
@@ -163,61 +161,6 @@ def get_ichimoku_bermudas(
         "computeMs": round((time.perf_counter() - t0) * 1000.0, 2),
         "bermudas": bermudas,
     }
-
-
-@router.get("/phase1")
-def get_phase1_stats(
-    symbol: str = Query("BTCUSD", min_length=1, max_length=32),
-    source: str = Query("bitstamp", min_length=1, max_length=32),
-) -> dict[str, Any]:
-    """Return cached ATR-normalized Phase 1 MTF event-study summary for the Stats tab."""
-    path = summary_path_for(source.lower(), symbol.upper())
-    if not path.exists():
-        # Try case-insensitive fallback on source
-        alt = path.parent / f"{source}_{symbol}_phase1_summary.json"
-        if not alt.exists():
-            raise HTTPException(
-                status_code=404,
-                detail=f"Phase 1 summary not found for {source}/{symbol}. Run trade_analysis.phase1 first.",
-            )
-        path = alt
-    return json.loads(path.read_text(encoding="utf-8"))
-
-
-@router.get("/phase2")
-def get_phase2_report() -> dict[str, Any]:
-    """Return cached Phase 2 causal, fee-adjusted, cross-asset validation report."""
-    path = phase2_report_path()
-    if not path.exists():
-        raise HTTPException(
-            status_code=404,
-            detail="Phase 2 report not found. Run trade_analysis.phase2 first.",
-        )
-    return json.loads(path.read_text(encoding="utf-8"))
-
-
-@router.get("/phase25")
-def get_phase25_features() -> dict[str, Any]:
-    """Return cached Phase 2.5 causal feature enrichment & cross-asset ranking report."""
-    path = phase25_report_path()
-    if not path.exists():
-        raise HTTPException(
-            status_code=404,
-            detail="Phase 2.5 feature report not found. Run trade_analysis.phase25_features first.",
-        )
-    return json.loads(path.read_text(encoding="utf-8"))
-
-
-@router.get("/research")
-def get_research_summary() -> dict[str, Any]:
-    """Return decluttered High-R Anatomy & pruned kept/dropped feature manifest."""
-    path = research_summary_path()
-    if not path.exists():
-        raise HTTPException(
-            status_code=404,
-            detail="Research summary not found. Run trade_analysis.high_r_anatomy first.",
-        )
-    return json.loads(path.read_text(encoding="utf-8"))
 
 
 @router.get("/positions")
