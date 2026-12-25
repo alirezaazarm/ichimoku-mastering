@@ -1,0 +1,10 @@
+[project]
+name = "trade"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "duckdb>=2.0.1",
+    "fastapi>=0.115",
+    "requests>=2.34.2",
+    "uvicorn>=0.32",
+]

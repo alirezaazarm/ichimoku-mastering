@@ -1,0 +1,31 @@
+# Secrets & environment
+.env
+.env.*
+!.env.example
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Compiled C++ engine (built via `make build`)
+src/trade_ichimoku/*.so
+src/trade_ichimoku/*.o
+
+# Market & workspace data (large Parquet / DuckDB / SQLite files)
+data/
+*.duckdb
+*.duckdb.wal
+*.db
+*.parquet
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/
+*.log

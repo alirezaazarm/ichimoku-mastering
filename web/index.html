@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#050505" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>TRADE // Terminal</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css?v=34" />
+  <script>
+    (function () {
+      var ua = navigator.userAgent || "";
+      var isMobileUA = /iPhone|iPod|Android.*Mobile|Windows Phone|BlackBerry|Mobile/i.test(ua);
+      var isSmall = window.innerWidth <= 820 || (window.matchMedia && window.matchMedia("(max-width: 820px)").matches);
+      if (isMobileUA || isSmall) {
+        document.documentElement.classList.add("is-mobile");
+      }
+      window.addEventListener("resize", function () {
+        var small = window.innerWidth <= 820;
+        document.documentElement.classList.toggle("is-mobile", isMobileUA || small);
+      });
+    })();
+  </script>
+  <script src="/vendor/lightweight-charts.standalone.production.js" defer></script>
+  <script src="/js/state.js?v=34" defer></script>
+  <script src="/js/api.js?v=30" defer></script>
+  <script src="/js/chart.js?v=17" defer></script>
+  <script src="/js/overlay.js?v=27" defer></script>
+  <script src="/js/stats.js?v=33" defer></script>
+  <script src="/js/main.js?v=34" defer></script>
+</head>
+<body>
+  <div class="terminal-shell">
+    <!-- Top Bar -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand">
+          <span class="brand-dot"></span>
+          <span class="brand-name">TRADE</span>
+          <span class="brand-sep">//</span>
+        </div>
+
+        <button class="symbol-pill-btn" id="symbolPillBtn" type="button" title="Switch pair">
+          <span id="headerPairIcons" class="header-pair-icons"></span>
+          <span class="header-sym-name" id="headerSymName">BTC/USD</span>
+          <span class="exchange-tag" id="exchangeTag">BITSTAMP</span>
+        </button>
+      </div>
+
+      <div class="topbar-right">
+        <button class="icon-btn" id="fitBtn" title="Reset view (R)">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8">
+            <path d="M4 9V5h4M20 9V5h-4M4 15v4h4M20 15v4h-4" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+        <button class="objects-toggle-btn" id="researchToggleBtn" title="Full-screen Research (S)">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 19V9M10 19V5M16 19v-7M22 19H2"/>
+          </svg>
+          <span>Research</span>
+        </button>
+        <button class="objects-toggle-btn" id="objectsToggleBtn" title="Objects & Watchlist panel (O)">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8">
+            <path d="M12 3l9 5-9 5-9-5 9-5z" stroke-linejoin="round"/>
+            <path d="M3 13l9 5 9-5" stroke-linejoin="round"/>
+            <path d="M3 17.5l9 5 9-5" stroke-linejoin="round"/>
+          </svg>
+          <span>Panel</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Horizontally Scrollable Timeframes Bar (Top of Chart) -->
+    <nav class="tf-strip" id="tfGroup" aria-label="Timeframes">
+      <button class="tf-btn active" data-tf="1m">1m</button>
+      <button class="tf-btn" data-tf="5m">5m</button>
+      <button class="tf-btn" data-tf="15m">15m</button>
+      <button class="tf-btn" data-tf="1h">1h</button>
+      <button class="tf-btn" data-tf="4h">4h</button>
+      <button class="tf-btn" data-tf="1d">1d</button>
+      <button class="tf-btn" data-tf="1w">1w</button>
+      <button class="tf-btn" data-tf="1M">1M</button>
+    </nav>
+
+    <!-- Main Workspace -->
+    <div class="workspace">
+      <!-- Chart Stage -->
+      <main class="chart-stage" id="chartStage">
+        <div id="chartContainer"></div>
+        <canvas id="overlayCanvas" class="overlay-canvas" aria-hidden="true"></canvas>
+
+        <!-- TradingView-style Price Axis Gear Corner & Menu -->
+        <button class="axis-gear-btn" id="priceScaleGearBtn" type="button" title="Price scale options" aria-haspopup="menu" aria-expanded="false">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+          </svg>
+        </button>
+
+        <div class="axis-menu hidden" id="priceScaleMenu" role="menu">
+          <button class="axis-menu-item" data-scale-action="auto" role="menuitemcheckbox">
+            <span class="check-slot">✓</span>
+            <span>Auto (fits data to screen)</span>
+          </button>
+          <div class="axis-menu-sep"></div>
+          <button class="axis-menu-item" data-scale-mode="0" role="menuitemradio">
+            <span class="check-slot">✓</span>
+            <span>Regular</span>
+          </button>
+          <button class="axis-menu-item" data-scale-mode="1" role="menuitemradio">
+            <span class="check-slot">✓</span>
+            <span>Logarithmic</span>
+          </button>
+          <button class="axis-menu-item" data-scale-mode="2" role="menuitemradio">
+            <span class="check-slot">✓</span>
+            <span>Percentage</span>
+          </button>
+          <button class="axis-menu-item" data-scale-mode="3" role="menuitemradio">
+            <span class="check-slot">✓</span>
+            <span>Indexed to 100</span>
+          </button>
+          <div class="axis-menu-sep"></div>
+          <button class="axis-menu-item" data-scale-action="invert" role="menuitemcheckbox">
+            <span class="check-slot">✓</span>
+            <span>Invert scale</span>
+          </button>
+          <div class="axis-menu-sep"></div>
+          <button class="axis-menu-item" data-scale-action="settings" role="menuitem">
+            <span class="check-slot gear-mini">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            </span>
+            <span>Settings…</span>
+          </button>
+        </div>
+
+        <div class="loading-pill" id="loadingPill">Loading candles…</div>
+      </main>
+
+      <!-- Right Objects & Watchlist Drawer -->
+      <aside class="drawer" id="objectsDrawer">
+        <div class="sheet-handle mobile-only-handle"></div>
+        <div class="drawer-header">
+          <div class="drawer-tabs" role="tablist">
+            <button type="button" class="drawer-tab active" id="tabObjectsBtn" role="tab" aria-selected="true">Objects</button>
+            <button type="button" class="drawer-tab" id="tabWatchlistBtn" role="tab" aria-selected="false">Watchlist</button>
+          </div>
+          <div class="drawer-header-actions">
+            <button class="icon-btn" id="toggleAllObjectsBtn" type="button" title="Show/Hide all">
+              <svg id="eyeAllOpen" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/>
+                <circle cx="12" cy="12" r="3"/>
+              </svg>
+              <svg id="eyeAllClosed" class="hidden" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M17.94 17.94A10.94 10.94 0 0 1 12 19c-6 0-10-7-10-7a18.4 18.4 0 0 1 5.06-5.94"/>
+                <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c6 0 10 7 10 7a18.5 18.5 0 0 1-2.16 3.19"/>
+                <path d="M1 1l22 22"/>
+              </svg>
+            </button>
+            <button class="icon-btn" id="drawerCloseBtn" title="Close">✕</button>
+          </div>
+        </div>
+
+        <div class="drawer-body" id="objectsPane">
+          <div class="drawer-list" id="objectsList"></div>
+        </div>
+        <div class="drawer-body drawer-body-flush hidden" id="sidebarWatchlistPane">
+          <div class="sidebar-wl-list" id="sidebarWatchlistList"></div>
+        </div>
+      </aside>
+
+      <!-- Full-Screen Dedicated Research Page -->
+      <section class="research-view hidden" id="researchView" aria-label="Research analytics">
+        <div id="statsContent" class="research-inner"></div>
+      </section>
+    </div>
+
+    <!-- Watchlist Panel (opened from bottom nav Watchlist) -->
+    <aside class="watchlist-sheet hidden" id="watchlistSheet" aria-label="Watchlist">
+      <div class="sheet-handle"></div>
+      <div class="watchlist-header">
+        <div>
+          <div class="drawer-title">Watchlist</div>
+          <div class="drawer-sub" id="watchlistCount">0 pairs</div>
+        </div>
+        <button class="icon-btn" id="watchlistCloseBtn" type="button" title="Close">✕</button>
+      </div>
+      <div class="watchlist-cols">
+        <span>Symbol</span>
+        <span>Last / Chg</span>
+      </div>
+      <div class="watchlist-list" id="watchlistList"></div>
+    </aside>
+
+    <!-- Bottom Navigation: Watchlist, Chart, Research, Objects -->
+    <nav class="mobile-bottom-nav" id="mobileBottomNav" aria-label="Mobile navigation">
+      <button class="m-nav-btn" id="mNavWatchlist" type="button">
+        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8">
+          <path d="M8 6h13M8 12h13M8 18h13" stroke-linecap="round"/>
+          <circle cx="4" cy="6" r="1.2" fill="currentColor" stroke="none"/>
+          <circle cx="4" cy="12" r="1.2" fill="currentColor" stroke="none"/>
+          <circle cx="4" cy="18" r="1.2" fill="currentColor" stroke="none"/>
+        </svg>
+        <span>Watchlist</span>
+      </button>
+      <button class="m-nav-btn active" id="mNavChart" type="button">
+        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 18V8M9 18v-5M14 18V6M19 18v-8" stroke-linecap="round"/></svg>
+        <span>Chart</span>
+      </button>
+      <button class="m-nav-btn" id="mNavResearch" type="button">
+        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3 19h18"/>
+          <path d="M6 15l4-5 4 3 5-7"/>
+        </svg>
+        <span>Research</span>
+      </button>
+      <button class="m-nav-btn" id="mNavObjects" type="button">
+        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8">
+          <path d="M12 3l9 5-9 5-9-5 9-5z" stroke-linejoin="round"/>
+          <path d="M3 13l9 5 9-5" stroke-linejoin="round"/>
+          <path d="M3 17.5l9 5 9-5" stroke-linejoin="round"/>
+        </svg>
+        <span>Objects</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Chart Settings Modal -->
+  <div class="modal-backdrop hidden" id="chartSettingsModal">
+    <div class="modal settings-modal">
+      <div class="modal-header">
+        <div class="modal-title">Chart Settings</div>
+        <button class="icon-btn" id="chartSettingsClose" type="button">✕</button>
+      </div>
+      <div class="modal-body settings-body">
+        <div class="settings-section-title">Price Scale</div>
+        <div class="setting-row">
+          <label for="settingScaleMode">Scale mode</label>
+          <select id="settingScaleMode" class="setting-select">
+            <option value="0">Regular</option>
+            <option value="1">Logarithmic</option>
+            <option value="2">Percentage</option>
+            <option value="3">Indexed to 100</option>
+          </select>
+        </div>
+        <label class="setting-check-row">
+          <span>Auto scale</span>
+          <input type="checkbox" id="settingAutoScale" />
+        </label>
+        <label class="setting-check-row">
+          <span>Invert scale</span>
+          <input type="checkbox" id="settingInvertScale" />
+        </label>
+
+        <div class="settings-section-title">Canvas &amp; Appearance</div>
+        <label class="setting-check-row">
+          <span>Grid lines</span>
+          <input type="checkbox" id="settingShowGrid" />
+        </label>
+        <div class="setting-row">
+          <label for="settingUpColor">Bull candle</label>
+          <input type="color" id="settingUpColor" class="setting-color" value="#6c9bff" />
+        </div>
+        <div class="setting-row">
+          <label for="settingDownColor">Bear candle</label>
+          <input type="color" id="settingDownColor" class="setting-color" value="#f59d3d" />
+        </div>
+
+        <div class="settings-actions">
+          <button class="secondary-btn" id="settingsResetBtn" type="button">Reset defaults</button>
+          <button class="primary-btn" id="settingsDoneBtn" type="button">Done</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Owner Login Modal -->
+  <div class="modal-backdrop hidden" id="ownerModal">
+    <div class="modal">
+      <div class="modal-header">
+        <div class="modal-title" id="ownerModalTitle">Owner Access</div>
+        <button class="icon-btn" id="ownerModalClose">✕</button>
+      </div>
+      <div class="modal-body" id="ownerLoginForm">
+        <p class="modal-desc">Sign in to unlock persistent workspace preferences and admin controls.</p>
+        <input type="password" id="ownerPasswordInput" placeholder="Owner password" autocomplete="current-password" />
+        <div class="modal-error hidden" id="ownerLoginError"></div>
+        <button class="primary-btn" id="ownerLoginSubmit">Unlock Owner Mode</button>
+      </div>
+      <div class="modal-body hidden" id="ownerSessionView">
+        <div class="status-card">
+          <span class="status-dot-ok"></span>
+          <span>Authenticated as <strong>Owner</strong></span>
+        </div>
+        <p class="modal-desc">Signed in as Owner. Strategy object presets and filters are ready to be configured here.</p>
+        <button class="secondary-btn" id="ownerLogoutBtn">Sign out</button>
+      </div>
+    </div>
+  </div>
+</body>
+</html>
