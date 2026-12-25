@@ -45,8 +45,8 @@
     flats: "Flat",
   };
   const EXIT_LIST = [
-    ["2stage_near_4r", "2-Stage @4R ★"],
-    ["kumo_trail", "Kumo Far"],
+    ["kumo_trail", "Kumo Far ★"],
+    ["2stage_near_4r", "2-Stage @4R"],
     ["kumo_near", "Kumo Near"],
     ["kijun_trail", "Kijun Trail"],
   ];
@@ -67,7 +67,7 @@
   let eqMarket = "ALL";
   let eqCoin = "ALL";
   let eqSetup = "kumobo_base";
-  let eqExit = "2stage_near_4r";
+  let eqExit = "kumo_trail";
   let eqTfs = new Set(["4h", "1w"]); // #1 ALL-TIME 1/Pair winner (Fl R/DD 40.5)!
   let eqMtfPair = "4h->1h";
   let eqMtfSig = "kumobo_base";

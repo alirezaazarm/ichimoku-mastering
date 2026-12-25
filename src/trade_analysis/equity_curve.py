@@ -279,9 +279,20 @@ def _extract_symbol_tf_trades(
         sl20 = (ep - 2.0 * a) if is_long else (ep + 2.0 * a)
         fut_al = (fsa > fsb) if is_long else (fsa < fsb)
 
-        # 4a) UNIVERSAL 24-ASSET WINNER: KumoBO MID Base [0.5, 1.2) ATR (upgraded SL=2.0 ATR — Exp 26!)
-        if ksp != ks and 0.5 <= k_thick < 1.2 and ts_in > last_ex["kumobo_base"]:
-            ex = _run_exits(i + 1, ep, is_long, sl20, max_hold=150)
+        def _no_chop40(idx: int) -> bool:
+            flips = 0
+            pk_s = 0
+            for jj in range(max(0, idx - 40), idx + 1):
+                if math.isfinite(sa[jj]) and math.isfinite(sb[jj]):
+                    cs = 1 if sa[jj] >= sb[jj] else -1
+                    if pk_s != 0 and cs != pk_s:
+                        flips += 1
+                    pk_s = cs
+            return flips <= 2
+
+        # 4a) UNIVERSAL 24-ASSET WINNER: KumoBO MID Base [0.5, 1.2) ATR (SL=1.5 ATR + No-Chop40 — Exp 27!)
+        if ksp != ks and 0.5 <= k_thick < 1.2 and ts_in > last_ex["kumobo_base"] and _no_chop40(i):
+            ex = _run_exits(i + 1, ep, is_long, sl15, max_hold=150)
             if ex:
                 last_ex["kumobo_base"] = ex["kumo_trail"][1]
                 _push("kumobo_base", ts_in, is_long, ep, ex)
@@ -293,8 +304,8 @@ def _extract_symbol_tf_trades(
                 last_ex["kumobo_mid"] = ex["kumo_trail"][1]
                 _push("kumobo_mid", ts_in, is_long, ep, ex)
 
-        # 4c) Future Kumo Squeeze < 0.35 ATR + Sanyaku == 3
-        if pfthick >= 0.35 and fthick < 0.35 and ts_in > last_ex["futsqueeze"]:
+        # 4c) Future Kumo Squeeze < 0.35 ATR + Sanyaku == 3 + No-Chop40 (Exp 27!)
+        if pfthick >= 0.35 and fthick < 0.35 and ts_in > last_ex["futsqueeze"] and _no_chop40(i):
             tk_al = (tk[i] > kj[i]) if is_long else (tk[i] < kj[i])
             ch_al = (c_a[i] > h_a[i - disp]) if is_long else (c_a[i] < l_a[i - disp])
             if tk_al and ch_al:
@@ -303,7 +314,7 @@ def _extract_symbol_tf_trades(
                     last_ex["futsqueeze"] = ex["kumo_trail"][1]
                     _push("futsqueeze", ts_in, is_long, ep, ex)
 
-        # 4d) Future Kumo Twist + Price Outside Cloud
+        # 4d) Future Kumo Twist + Price Outside Cloud (kj_slope reverted after 5-TF check: hurt 1h/1d/1w!)
         tw_up = pfsa <= pfsb and fsa > fsb and ks == 1
         tw_dn = pfsa >= pfsb and fsa < fsb and ks == -1
         if (tw_up or tw_dn) and ts_in > last_ex["futtwist"]:
@@ -368,18 +379,22 @@ def _extract_symbol_tf_trades(
         k_th = (hi_k - lo_k) / a
         f_th = abs(fsa - fsb) / a
 
-        # 5a) Double-Layer Ichimoku (22/24 assets on 1d, ALL 4 markets green!)
+        # 5a) Double-Layer Ichimoku (Exp 27: on 1d, block entries opposing closed 1w Kumo -> R/DD 13.6->24.6, 101% profit kept!)
         if math.isfinite(sb2_disp[i]) and math.isfinite(sb2_disp[i - 1]) and ts_in > last_raw["dbl_ichi"]:
             up = c_a[i - 1] <= sb2_disp[i - 1] and c_a[i] > sb2_disp[i] and ks == 1
             dn = c_a[i - 1] >= sb2_disp[i - 1] and c_a[i] < sb2_disp[i] and ks == -1
             if up or dn:
-                sl_k = (lo_k - 0.1 * a) if up else (hi_k + 0.1 * a)
-                risk_k = abs(ep - sl_k)
-                if ((up and sl_k < ep) or (dn and sl_k > ep)) and 0.3 * a <= risk_k <= 6.0 * a:
-                    ex = _run_exits(i + 1, ep, up, sl_k, max_hold=200, immediate_trail=True)
-                    if ex:
-                        last_raw["dbl_ichi"] = ex["kumo_trail"][1]
-                        _push("dbl_ichi", ts_in, up, ep, ex)
+                htf_ok = True
+                if tf == "1d" and h_ts and _htf_al(ts_in, up) == -1:
+                    htf_ok = False
+                if htf_ok:
+                    sl_k = (lo_k - 0.1 * a) if up else (hi_k + 0.1 * a)
+                    risk_k = abs(ep - sl_k)
+                    if ((up and sl_k < ep) or (dn and sl_k > ep)) and 0.3 * a <= risk_k <= 6.0 * a:
+                        ex = _run_exits(i + 1, ep, up, sl_k, max_hold=200, immediate_trail=True)
+                        if ex:
+                            last_raw["dbl_ichi"] = ex["kumo_trail"][1]
+                            _push("dbl_ichi", ts_in, up, ep, ex)
 
         # 5b) ALL-5 Alignment Ignition (21/24 on 1d, 20/24 on 1h!)
         l5 = (ks == 1 and tk[i] > kj[i] and c_a[i] > tk[i] and fsa > fsb and c_a[i] > h_a[i - disp] and math.isfinite(sa[i - disp]) and math.isfinite(sb[i - disp]) and c_a[i] > max(sa[i - disp], sb[i - disp]))
@@ -448,7 +463,7 @@ def run_equity_builder(tfs: tuple[str, ...] = NATIVE_TFS) -> dict[str, Any]:
             "setups": ["dbl_ichi", "all5_align", "double_pinch", "kumobo_base", "kumobo_mid", "futsqueeze", "futtwist", "flats"],
             "exits": ["2stage_near_4r", "kumo_trail", "kumo_near", "kijun_trail"],
             "tfs": ["15m", "1h", "4h", "1d", "1w"],
-            "feeNote": "Market-realistic round-trip fees: crypto 0.08% · forex 0.01% · commodity/index 0.02% · KumoBO SL=2.0 ATR · Pruned bermuda/proj_tips/fixed_1_2 (Exp 26)",
+            "feeNote": "Crypto 0.08% · Forex 0.01% · Cmd/Idx 0.02% · Pure-Ichimoku filters: No-Chop40 (KumoBO/Squeeze), 1wNonOpp (1d DblIchi) · SL=1.5 ATR (Exp 27)",
             "trades": tf_trades,
         }
         out = equity_report_path(tf)

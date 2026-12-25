@@ -563,7 +563,7 @@
         assetFilter: pc.assetFilter || "ALL",
         tfs: pc.tfs || ["4h", "1w"],
         setup: pc.setup || "kumobo_base",
-        exitMode: pc.exitMode || "2stage_near_4r",
+        exitMode: pc.exitMode || "kumo_trail",
         overlap: pc.overlap || "per_symbol",
         htf: pc.htf || "4h",
         ltf: pc.ltf || "1h",

@@ -136,7 +136,7 @@
       marketFilter: savedPositions.marketFilter || "ALL",
       assetFilter: savedPositions.assetFilter || "ALL",
       setup: savedPositions.setup || "kumobo_base",
-      exitMode: savedPositions.exitMode || "2stage_near_4r",
+      exitMode: savedPositions.exitMode || "kumo_trail",
       tfs: Array.isArray(savedPositions.tfs) && savedPositions.tfs.length ? savedPositions.tfs : ["4h", "1w"],
       overlap: savedPositions.overlap || "per_symbol",
       htf: savedPositions.htf || "4h",
