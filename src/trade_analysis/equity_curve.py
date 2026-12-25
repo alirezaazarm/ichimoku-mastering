@@ -22,6 +22,7 @@ Stores compact trades in `data/events/equity_curves.json` for instant filtering 
 from __future__ import annotations
 
 import bisect
+from collections import deque
 import glob
 import json
 import math
@@ -161,11 +162,11 @@ def _extract_symbol_tf_trades(
     prev_be = -10**9
 
     def _run_three_exits(
-        ei: int, ep: float, is_long: bool, sl: float, max_hold: int = 120, be_at_r: float | None = None
+        ei: int, ep: float, is_long: bool, sl: float, max_hold: int = 120, be_at_r: float | None = None, immediate_trail: bool = False
     ) -> dict[str, list[float]] | None:
-        pk = simulate_position(t_a, h_a, l_a, c_a, ind, ei, ep, is_long, sl, "kumo_trail", max_hold_bars=max_hold, fee_pct_rt=fee, be_at_r=be_at_r)
-        pj = simulate_position(t_a, h_a, l_a, c_a, ind, ei, ep, is_long, sl, "kijun_trail", max_hold_bars=max_hold, fee_pct_rt=fee, be_at_r=be_at_r)
-        pf = simulate_position(t_a, h_a, l_a, c_a, ind, ei, ep, is_long, sl, "fixed_1_2", max_hold_bars=max_hold, fee_pct_rt=fee, be_at_r=be_at_r)
+        pk = simulate_position(t_a, h_a, l_a, c_a, ind, ei, ep, is_long, sl, "kumo_trail", max_hold_bars=max_hold, fee_pct_rt=fee, be_at_r=be_at_r, immediate_trail=immediate_trail)
+        pj = simulate_position(t_a, h_a, l_a, c_a, ind, ei, ep, is_long, sl, "kijun_trail", max_hold_bars=max_hold, fee_pct_rt=fee, be_at_r=be_at_r, immediate_trail=immediate_trail)
+        pf = simulate_position(t_a, h_a, l_a, c_a, ind, ei, ep, is_long, sl, "fixed_1_2", max_hold_bars=max_hold, fee_pct_rt=fee, be_at_r=be_at_r, immediate_trail=immediate_trail)
         if not (pk and pj and pf):
             return None
         return {
@@ -391,6 +392,97 @@ def _extract_symbol_tf_trades(
                 last_ex["futtwist"] = ex["kumo_trail"][1]
                 _push("futtwist", ts_in, is_long, ep, ex)
 
+    # 5) Raw Ichimoku Breakthrough Setups (Exp 23: 22/24 assets positive across ALL 4 markets!)
+    #    - dbl_ichi:     Price crosses displaced Layer-2 yellow line (SpanB2), SL & trail behind Layer-1 Kumo
+    #    - all5_align:   Unanimous 5-element alignment ignition, SL=2.0 ATR + BE@+1R + immediate Kumo trail
+    #    - double_pinch: Kumo breakout with BOTH current & future +26 cloud < 0.45 ATR, SL & trail behind Layer-1 Kumo
+    h2 = [math.nan] * n
+    l2 = [math.nan] * n
+    for i in range(n):
+        vals = (tk[i], kj[i], sa[i], sb[i])
+        if all(math.isfinite(v) for v in vals):
+            h2[i] = max(vals)
+            l2[i] = min(vals)
+    sb2_disp = [math.nan] * n
+    first_ok = next((i for i in range(n) if math.isfinite(h2[i])), -1)
+    if first_ok != -1 and n - first_ok > 80:
+        dq_mx: deque[int] = deque()
+        dq_mn: deque[int] = deque()
+        sb2_raw = [math.nan] * n
+        for i in range(first_ok, n):
+            while dq_mx and h2[dq_mx[-1]] <= h2[i]:
+                dq_mx.pop()
+            dq_mx.append(i)
+            if dq_mx[0] <= i - 52:
+                dq_mx.popleft()
+            while dq_mn and l2[dq_mn[-1]] >= l2[i]:
+                dq_mn.pop()
+            dq_mn.append(i)
+            if dq_mn[0] <= i - 52:
+                dq_mn.popleft()
+            if i >= first_ok + 51:
+                sb2_raw[i] = 0.5 * (h2[dq_mx[0]] + l2[dq_mn[0]])
+        for i in range(disp, n):
+            sb2_disp[i] = sb2_raw[i - disp]
+
+    last_raw = {"dbl_ichi": -1, "all5_align": -1, "double_pinch": -1}
+    prev_all5 = 0
+    for i in range(110, n - 3):
+        if not _is_clean_bar(market, h_a, l_a, c_a, atr, i):
+            continue
+        if not all(math.isfinite(x) for x in (tk[i], kj[i], sa[i], sb[i], sa[i - 1], sb[i - 1])):
+            continue
+        a = atr[i]
+        hi_k = max(sa[i], sb[i])
+        lo_k = min(sa[i], sb[i])
+        ks = _kstate(i)
+        if ks == 0:
+            prev_all5 = 0
+            continue
+        ksp = _kstate(i - 1)
+        is_long = ks == 1
+        ep = o_a[i + 1]
+        ts_in = int(t_a[i + 1])
+        fsa = 0.5 * (tk[i] + kj[i])
+        fsb = 0.5 * (max(h_a[i - 51 : i + 1]) + min(l_a[i - 51 : i + 1]))
+        k_th = (hi_k - lo_k) / a
+        f_th = abs(fsa - fsb) / a
+
+        # 5a) Double-Layer Ichimoku (22/24 assets on 1d, ALL 4 markets green!)
+        if math.isfinite(sb2_disp[i]) and math.isfinite(sb2_disp[i - 1]) and ts_in > last_raw["dbl_ichi"]:
+            up = c_a[i - 1] <= sb2_disp[i - 1] and c_a[i] > sb2_disp[i] and ks == 1
+            dn = c_a[i - 1] >= sb2_disp[i - 1] and c_a[i] < sb2_disp[i] and ks == -1
+            if up or dn:
+                sl_k = (lo_k - 0.1 * a) if up else (hi_k + 0.1 * a)
+                risk_k = abs(ep - sl_k)
+                if ((up and sl_k < ep) or (dn and sl_k > ep)) and 0.3 * a <= risk_k <= 6.0 * a:
+                    ex = _run_three_exits(i + 1, ep, up, sl_k, max_hold=200, immediate_trail=True)
+                    if ex:
+                        last_raw["dbl_ichi"] = ex["kumo_trail"][1]
+                        _push("dbl_ichi", ts_in, up, ep, ex)
+
+        # 5b) ALL-5 Alignment Ignition (21/24 on 1d, 20/24 on 1h!)
+        l5 = (ks == 1 and tk[i] > kj[i] and c_a[i] > tk[i] and fsa > fsb and c_a[i] > h_a[i - disp] and math.isfinite(sa[i - disp]) and math.isfinite(sb[i - disp]) and c_a[i] > max(sa[i - disp], sb[i - disp]))
+        s5 = (ks == -1 and tk[i] < kj[i] and c_a[i] < tk[i] and fsa < fsb and c_a[i] < l_a[i - disp] and math.isfinite(sa[i - disp]) and math.isfinite(sb[i - disp]) and c_a[i] < min(sa[i - disp], sb[i - disp]))
+        c5 = 1 if l5 else (-1 if s5 else 0)
+        if c5 != 0 and c5 != prev_all5 and ts_in > last_raw["all5_align"]:
+            sl20 = (ep - 2.0 * a) if c5 == 1 else (ep + 2.0 * a)
+            ex = _run_three_exits(i + 1, ep, c5 == 1, sl20, max_hold=200, be_at_r=1.0, immediate_trail=True)
+            if ex:
+                last_raw["all5_align"] = ex["kumo_trail"][1]
+                _push("all5_align", ts_in, c5 == 1, ep, ex)
+        prev_all5 = c5
+
+        # 5c) Double Pinch (current + future cloud < 0.45 ATR, all 4 markets green on 1d!)
+        if ksp != ks and k_th < 0.45 and f_th < 0.45 and ts_in > last_raw["double_pinch"]:
+            sl_k = (lo_k - 0.1 * a) if is_long else (hi_k + 0.1 * a)
+            risk_k = abs(ep - sl_k)
+            if ((is_long and sl_k < ep) or ((not is_long) and sl_k > ep)) and 0.3 * a <= risk_k <= 6.0 * a:
+                ex = _run_three_exits(i + 1, ep, is_long, sl_k, max_hold=200, immediate_trail=True)
+                if ex:
+                    last_raw["double_pinch"] = ex["kumo_trail"][1]
+                    _push("double_pinch", ts_in, is_long, ep, ex)
+
     return trades
 
 
@@ -433,7 +525,7 @@ def run_equity_builder(tfs: tuple[str, ...] = NATIVE_TFS) -> dict[str, Any]:
             "markets": ["crypto", "forex", "commodity", "index"],
             "assets": [s for _, _, s in assets],
             "assetMarkets": asset_markets,
-            "setups": ["kumobo_base", "kumobo_mid", "futsqueeze", "futtwist", "combined", "proj_tips", "bermuda", "flats"],
+            "setups": ["dbl_ichi", "all5_align", "double_pinch", "kumobo_base", "kumobo_mid", "futsqueeze", "futtwist", "combined", "proj_tips", "bermuda", "flats"],
             "exits": ["kumo_trail", "kijun_trail", "fixed_1_2"],
             "tfs": ["15m", "1h", "4h", "1d", "1w", "4h+1d"],
             "feeNote": "Market-realistic round-trip fees: crypto 0.08% · forex 0.01% · commodity/index 0.02% · non-overlapping per symbol/TF",

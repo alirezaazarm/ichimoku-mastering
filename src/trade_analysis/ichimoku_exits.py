@@ -136,6 +136,7 @@ def simulate_position(
     fee_pct_rt: float = 0.08,
     record_trail: bool = False,
     be_at_r: float | None = None,
+    immediate_trail: bool = False,
 ) -> dict[str, Any] | None:
     """Simulate ONE limit-entry position bar-by-bar with strictly causal trailing SL.
 
@@ -165,7 +166,7 @@ def simulate_position(
 
     trail_pts: list[list[float]] = [[int(times[entry_idx]), float(cur_sl)]] if record_trail else []
     end_idx = min(n - 1, entry_idx + max_hold_bars)
-    activated_trail = False
+    activated_trail = bool(immediate_trail)
     be_hit = False
     exit_idx = end_idx
     exit_price = closes[end_idx]
@@ -341,9 +342,13 @@ def compute_chart_positions(
         ch_al = (c_ref > highs[ref - 26]) if is_long else (c_ref < lows[ref - 26])
         return int(tk_al) + int(km_al) + int(ch_al)
 
+    want_kbo_base = obj_filter in ("kumobo_base",)
     want_kbo = obj_filter in ("kumobo_mid", "combined", "all")
     want_fsq = obj_filter in ("futsqueeze", "all")
     want_ftw = obj_filter in ("futtwist", "all")
+    want_dbl = obj_filter in ("dbl_ichi", "all")
+    want_all5 = obj_filter in ("all5_align", "all")
+    want_dp = obj_filter in ("double_pinch", "all")
     want_tips = obj_filter in ("proj_tips", "combined", "all", "tip")
     want_berm = obj_filter in ("bermuda", "combined", "all")
     want_flat = obj_filter in ("flats", "flat", "all")
@@ -496,7 +501,7 @@ def compute_chart_positions(
                 "objKind": "flat", "line": e["line"], "runLen": int(e["runLen"]), "prio": 2,
             })
 
-    if want_kbo or want_fsq or want_ftw:
+    if want_kbo_base or want_kbo or want_fsq or want_ftw or want_dbl or want_all5 or want_dp:
         def _kstate(idx: int) -> int:
             if not (math.isfinite(sa[idx]) and math.isfinite(sb[idx])):
                 return 0
@@ -506,6 +511,38 @@ def compute_chart_positions(
                 return -1
             return 0
 
+        # Precompute Layer-2 displaced SpanB2 if requested (from 4 Layer-1 Ichimoku lines!)
+        sb2_disp = [math.nan] * n
+        if want_dbl:
+            h2 = [math.nan] * n
+            l2 = [math.nan] * n
+            for i in range(n):
+                vals = (tk[i], kj[i], sa[i], sb[i])
+                if all(math.isfinite(v) for v in vals):
+                    h2[i] = max(vals)
+                    l2[i] = min(vals)
+            first_ok = next((i for i in range(n) if math.isfinite(h2[i])), -1)
+            if first_ok != -1 and n - first_ok > 80:
+                dq_mx: deque[int] = deque()
+                dq_mn: deque[int] = deque()
+                sb2_raw = [math.nan] * n
+                for i in range(first_ok, n):
+                    while dq_mx and h2[dq_mx[-1]] <= h2[i]:
+                        dq_mx.pop()
+                    dq_mx.append(i)
+                    if dq_mx[0] <= i - 52:
+                        dq_mx.popleft()
+                    while dq_mn and l2[dq_mn[-1]] >= l2[i]:
+                        dq_mn.pop()
+                    dq_mn.append(i)
+                    if dq_mn[0] <= i - 52:
+                        dq_mn.popleft()
+                    if i >= first_ok + 51:
+                        sb2_raw[i] = 0.5 * (h2[dq_mx[0]] + l2[dq_mn[0]])
+                for i in range(disp, n):
+                    sb2_disp[i] = sb2_raw[i - disp]
+
+        prev_all5 = 0
         for i in range(80, n - 2):
             a = atr[i]
             if not (
@@ -515,11 +552,14 @@ def compute_chart_positions(
                 and math.isfinite(tk[i - 1]) and math.isfinite(kj[i - 1])
             ):
                 continue
+            hi_k = max(sa[i], sb[i])
+            lo_k = min(sa[i], sb[i])
             ks = _kstate(i)
             if ks == 0:
+                prev_all5 = 0
                 continue
             ksp = _kstate(i - 1)
-            k_thick = abs(sa[i] - sb[i]) / a
+            k_thick = (hi_k - lo_k) / a
             fsa = 0.5 * (tk[i] + kj[i])
             fsb = 0.5 * (max(highs[i - 51 : i + 1]) + min(lows[i - 51 : i + 1]))
             pfsa = 0.5 * (tk[i - 1] + kj[i - 1])
@@ -529,14 +569,19 @@ def compute_chart_positions(
             is_long = ks == 1
             ep = float(open_arr[i + 1])
             sl = (ep - 1.5 * a) if is_long else (ep + 1.5 * a)
+            sl20 = (ep - 2.0 * a) if is_long else (ep + 2.0 * a)
 
+            if want_kbo_base and ksp != ks and 0.5 <= k_thick < 1.2:
+                candidates.append({
+                    "ei": i + 1, "ep": ep, "isLong": is_long, "sl": float(sl),
+                    "objKind": "kumobo_base", "line": "kumo", "runLen": 1, "prio": 0, "maxHold": 150,
+                })
             if want_kbo and ksp != ks:
                 fut_al = (fsa > fsb) if is_long else (fsa < fsb)
                 if (not sniper_only) or (0.5 <= k_thick < 1.2 and fut_al):
-                    sl_kbo = (ep - 2.0 * a) if is_long else (ep + 2.0 * a)
                     candidates.append({
                         "ei": i + 1, "ep": ep, "isLong": is_long,
-                        "sl": float(sl_kbo if sniper_only else sl),
+                        "sl": float(sl20 if sniper_only else sl),
                         "objKind": "kumobo_mid", "line": "kumo", "runLen": 1, "prio": 0,
                         "maxHold": 150, "beAtR": 1.0 if sniper_only else None,
                     })
@@ -556,6 +601,38 @@ def compute_chart_positions(
                         "ei": i + 1, "ep": ep, "isLong": is_long, "sl": float(sl),
                         "objKind": "futtwist", "line": "kumo_twist", "runLen": 1, "prio": 2, "maxHold": 150,
                     })
+            if want_dbl and i >= 110 and math.isfinite(sb2_disp[i]) and math.isfinite(sb2_disp[i - 1]):
+                up = closes[i - 1] <= sb2_disp[i - 1] and closes[i] > sb2_disp[i] and ks == 1
+                dn = closes[i - 1] >= sb2_disp[i - 1] and closes[i] < sb2_disp[i] and ks == -1
+                if up or dn:
+                    sl_k = (lo_k - 0.1 * a) if up else (hi_k + 0.1 * a)
+                    risk_k = abs(ep - sl_k)
+                    if ((up and sl_k < ep) or (dn and sl_k > ep)) and 0.3 * a <= risk_k <= 6.0 * a:
+                        candidates.append({
+                            "ei": i + 1, "ep": ep, "isLong": up, "sl": float(sl_k),
+                            "objKind": "dbl_ichi", "line": "span_b2", "runLen": 2, "prio": 0,
+                            "maxHold": 200, "immediateTrail": True,
+                        })
+            if want_all5 and i >= 110:
+                l5 = (ks == 1 and tk[i] > kj[i] and closes[i] > tk[i] and fsa > fsb and closes[i] > highs[i - disp] and math.isfinite(sa[i - disp]) and math.isfinite(sb[i - disp]) and closes[i] > max(sa[i - disp], sb[i - disp]))
+                s5 = (ks == -1 and tk[i] < kj[i] and closes[i] < tk[i] and fsa < fsb and closes[i] < lows[i - disp] and math.isfinite(sa[i - disp]) and math.isfinite(sb[i - disp]) and closes[i] < min(sa[i - disp], sb[i - disp]))
+                c5 = 1 if l5 else (-1 if s5 else 0)
+                if c5 != 0 and c5 != prev_all5:
+                    candidates.append({
+                        "ei": i + 1, "ep": ep, "isLong": c5 == 1, "sl": float(sl20),
+                        "objKind": "all5_align", "line": "all5", "runLen": 5, "prio": 1,
+                        "maxHold": 200, "beAtR": 1.0, "immediateTrail": True,
+                    })
+                prev_all5 = c5
+            if want_dp and i >= 110 and ksp != ks and k_thick < 0.45 and fthick < 0.45:
+                sl_k = (lo_k - 0.1 * a) if is_long else (hi_k + 0.1 * a)
+                risk_k = abs(ep - sl_k)
+                if ((is_long and sl_k < ep) or ((not is_long) and sl_k > ep)) and 0.3 * a <= risk_k <= 6.0 * a:
+                    candidates.append({
+                        "ei": i + 1, "ep": ep, "isLong": is_long, "sl": float(sl_k),
+                        "objKind": "double_pinch", "line": "kumo_pinch", "runLen": 1, "prio": 2,
+                        "maxHold": 200, "immediateTrail": True,
+                    })
 
     # Chronological non-overlapping execution (exact same discipline as Research -> Equity!)
     candidates.sort(key=lambda c: (c["ei"], c["prio"]))
@@ -570,6 +647,7 @@ def compute_chart_positions(
             ei, c["ep"], c["isLong"], c["sl"], exit_mode,
             bermudas=bermudas, max_hold_bars=int(c.get("maxHold", 120)),
             record_trail=True, be_at_r=c.get("beAtR"),
+            immediate_trail=bool(c.get("immediateTrail", False)),
         )
         if pos is None:
             continue

@@ -243,6 +243,10 @@
               <option value="fixed_1_2" ${pc.exitMode === "fixed_1_2" ? "selected" : ""}>Fixed 1:2</option>
             </select>
             <select id="posObjFilterSel" class="setting-select pos-sel" title="Entry setup (matches Research → Equity)">
+              <option value="dbl_ichi" ${pc.objFilter === "dbl_ichi" ? "selected" : ""}>Dbl Ichi ★</option>
+              <option value="all5_align" ${pc.objFilter === "all5_align" ? "selected" : ""}>All-5 Align ★</option>
+              <option value="double_pinch" ${pc.objFilter === "double_pinch" ? "selected" : ""}>Dbl Pinch</option>
+              <option value="kumobo_base" ${pc.objFilter === "kumobo_base" ? "selected" : ""}>KumoBO Base ★</option>
               <option value="kumobo_mid" ${pc.objFilter === "kumobo_mid" ? "selected" : ""}>KumoBO MID ★</option>
               <option value="futsqueeze" ${pc.objFilter === "futsqueeze" ? "selected" : ""}>FutSqueeze</option>
               <option value="futtwist" ${pc.objFilter === "futtwist" ? "selected" : ""}>FutTwist</option>

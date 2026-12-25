@@ -321,6 +321,9 @@
     ].map(([k, lbl]) => `<button type="button" class="rs-chip ${eqMarket === k ? "active" : ""}" data-eq-mkt="${k}">${lbl}</button>`).join("");
     const coinBtns = ["ALL", ...visAssets].map((c) => `<button type="button" class="rs-chip ${eqCoin === c ? "active" : ""}" data-eq-coin="${c}">${c === "ALL" ? `ALL ${visAssets.length}` : c.replace("USDT", "").replace("USD", "")}</button>`).join("");
     const setupBtns = [
+      ["dbl_ichi", "Dbl Ichi ★"],
+      ["all5_align", "All-5 Align ★"],
+      ["double_pinch", "Dbl Pinch"],
       ["kumobo_base", "KumoBO Base ★"],
       ["kumobo_mid", "KumoBO Low-DD"],
       ["futsqueeze", "FutSqueeze"],
@@ -336,7 +339,7 @@
       ["fixed_1_2", "Fixed 1:2"],
     ].map(([k, lbl]) => `<button type="button" class="rs-chip ${eqExit === k ? "active" : ""}" data-eq-exit="${k}">${lbl}</button>`).join("");
 
-    const kindLabel = (k) => ({ kumobo_base: "KumoBO*", kumobo_mid: "KumoDD", futsqueeze: "Squeeze", futtwist: "Twist", proj_tips: "Tip", bermuda: "Bermuda", flats: "Flat" }[k] || k);
+    const kindLabel = (k) => ({ dbl_ichi: "DblIchi", all5_align: "All5", double_pinch: "Pinch", kumobo_base: "KumoBO*", kumobo_mid: "KumoDD", futsqueeze: "Squeeze", futtwist: "Twist", proj_tips: "Tip", bermuda: "Bermuda", flats: "Flat" }[k] || k);
     const tfBtns = ["15m", "1h", "4h", "1d", "1w", "4h+1d"]
       .map((tf) => `<button type="button" class="rs-chip ${eqTf === tf ? "active" : ""}" data-eq-tf="${tf}">${tf}</button>`).join("");
 
