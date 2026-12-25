@@ -226,20 +226,7 @@ def get_exits_report() -> dict[str, Any]:
 
 @router.get("/equity")
 def get_equity_curves(tf: str = Query("4h")) -> dict[str, Any]:
-    """Return compact zero-leak trade-by-trade equity curve dataset for requested timeframe."""
-    if tf == "4h+1d":
-        p4 = equity_report_path("4h")
-        pd = equity_report_path("1d")
-        if not p4.exists():
-            raise HTTPException(status_code=404, detail="Equity curves not found.")
-        d4 = json.loads(p4.read_text(encoding="utf-8"))
-        if pd.exists():
-            dd = json.loads(pd.read_text(encoding="utf-8"))
-            merged = d4.get("trades", []) + dd.get("trades", [])
-            merged.sort(key=lambda x: x["t"])
-            d4["trades"] = merged
-        d4["tf"] = "4h+1d"
-        return d4
+    """Return compact zero-leak trade-by-trade equity curve dataset for requested native timeframe."""
     if tf not in ("15m", "1h", "4h", "1d", "1w"):
         raise HTTPException(status_code=400, detail=f"Unsupported timeframe '{tf}'")
     path = equity_report_path(tf)
@@ -247,4 +234,13 @@ def get_equity_curves(tf: str = Query("4h")) -> dict[str, Any]:
         path = equity_report_path("default")
     if not path.exists():
         raise HTTPException(status_code=404, detail="Equity curves not found.")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+@router.get("/tf-combos")
+def get_tf_combos_summary() -> dict[str, Any]:
+    """Return precomputed 31 TF-subset x 10 setups x 3 exits (930 combos) summary with IS/OOS splits."""
+    path = equity_report_path("4h").parent / "tf_combos_summary.json"
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="TF combos summary not found. Run trade_analysis.compare_tf_combos.")
     return json.loads(path.read_text(encoding="utf-8"))

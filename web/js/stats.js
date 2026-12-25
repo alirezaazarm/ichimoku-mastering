@@ -1,11 +1,26 @@
-/* Full-screen Research page: Equity ($ Account Simulator) & Strategy Compare. */
+/* Full-screen Research page: Equity ($ Multi-TF Simulator) & Compare (930 TF-Combo Leaderboard). */
 (function (root) {
   "use strict";
 
   const App = root.TradeApp;
   const SPLIT_2022 = Math.floor(Date.UTC(2022, 0, 1) / 1000);
+  const TS_2024 = Math.floor(Date.UTC(2024, 0, 1) / 1000);
   const NATIVE_TFS = ["15m", "1h", "4h", "1d", "1w"];
   const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+  // Precompute all 31 non-empty subsets of NATIVE_TFS (2^5 - 1 = 31)
+  const TF_SUBSETS = (() => {
+    const out = [];
+    for (let mask = 1; mask < (1 << NATIVE_TFS.length); mask++) {
+      const sub = [];
+      for (let i = 0; i < NATIVE_TFS.length; i++) {
+        if (mask & (1 << i)) sub.push(NATIVE_TFS[i]);
+      }
+      out.push(sub);
+    }
+    out.sort((a, b) => a.length - b.length || a.join("+").localeCompare(b.join("+")));
+    return out;
+  })();
 
   const SETUP_LIST = [
     ["dbl_ichi", "Dbl Ichi ★"],
@@ -42,18 +57,19 @@
   ];
   const EXIT_LABEL = Object.fromEntries(EXIT_LIST);
 
-  // Shared account simulator settings
+  // Shared account & overlap settings
   let activeTab = "equity"; // "equity" | "compare"
   let eqStartBal = 1000;
   let eqRiskPct = 1; // 0.5 | 1 | 2
   let eqScale = "comp"; // "comp" | "fix" | "r"
+  let overlapMode = "per_symbol"; // "per_symbol" (1/Pair) | "per_tf" (Per TF)
 
-  // Equity tab state
+  // Equity tab state (multi-select native TFs!)
   let eqMarket = "ALL";
   let eqCoin = "ALL";
-  let eqSetup = "dbl_ichi";
+  let eqSetup = "kumobo_base";
   let eqExit = "kumo_trail";
-  let eqTf = "1d";
+  let eqTfs = new Set(["4h", "1w"]); // #1 ALL-TIME 1/Pair winner (R/DD 44.1)!
   let eqYear = "ALL";
   let eqMonth = "ALL";
 
@@ -61,25 +77,28 @@
   let cmpMarket = "ALL";
   let cmpCoin = "ALL";
   let cmpTfScope = "ALL"; // "ALL" | "15m" | "1h" | "4h" | "1d" | "1w"
-  let cmpFromYear = "ALL"; // "ALL" | "2011".."2026"
-  let cmpToYear = "ALL"; // "ALL" | "2011".."2026"
-  let cmpMinTrades = 30;
+  let cmpCombos = "all31"; // "all31" | "single"
+  let cmpLimit = 10; // 10 | 25 | 0 (All)
+  let cmpFromYear = "ALL";
+  let cmpToYear = "ALL";
+  let cmpMinTrades = 50;
   let cmpSortKey = "rDd";
-  let cmpSortDir = "desc"; // "asc" | "desc"
+  let cmpSortDir = "desc";
   let cmpLoadingMsg = "";
   let cmpError = null;
   let cmpCacheKey = "";
   let cmpRowsCache = [];
 
-  // Shared cached TF datasets
+  // Shared cached datasets
   const eqCache = {}; // tf -> payload
-  let eqData = null;
+  let tfCombosCache = null; // precomputed 930-combo JSON
   let eqError = null;
-  let eqLoading = false;
+  let eqLoadingMsg = "";
 
   const fmtSign = (v, d = 3) => `${v >= 0 ? "+" : ""}${Number(v).toFixed(d)}`;
   const fmtDate = (ts) => new Date(ts * 1000).toISOString().slice(0, 10);
   const shortSym = (s) => s.replace("USDT", "").replace("USD", "");
+  const eqTfLabel = () => NATIVE_TFS.filter((t) => eqTfs.has(t)).join("+");
 
   function fmtUsd(val, showSign = false) {
     if (!Number.isFinite(val)) return "$—";
@@ -104,7 +123,7 @@
   }
 
   function getKnownAssets() {
-    const anyPayload = eqData || Object.values(eqCache)[0];
+    const anyPayload = Object.values(eqCache)[0];
     if (!anyPayload) return { assets: [], assetMarkets: {} };
     return { assets: anyPayload.assets || [], assetMarkets: anyPayload.assetMarkets || {} };
   }
@@ -153,7 +172,6 @@
       const ddR = cumR - peakR;
       if (ddR < maxDdR) maxDdR = ddR;
 
-      // Compounding equity ($): risk % of current balance
       if (!blown) {
         eqComp = eqComp * (1 + riskFrac * r);
         if (eqComp <= 1) { eqComp = 0; blown = true; }
@@ -164,7 +182,6 @@
       if (ddCompPct < maxDdCompPct) maxDdCompPct = ddCompPct;
       if (ddCompUsd < maxDdCompUsd) maxDdCompUsd = ddCompUsd;
 
-      // Fixed-$ risk equity: constant $ risk per trade (no geometric blowup)
       eqFix = startBal + fixRiskUsd * cumR;
       if (eqFix > peakFix) peakFix = eqFix;
       const ddFixUsd = eqFix - peakFix;
@@ -194,38 +211,46 @@
     };
   }
 
-  function _filterAndDedupe(raw, market, coin, setup, exitMode, tfSet) {
-    const filtered = [];
-    for (let i = 0; i < raw.length; i++) {
-      const t = raw[i];
-      if (tfSet && !tfSet.has(t.tf)) continue;
-      if (market !== "ALL" && (t.m || "crypto") !== market) continue;
-      if (coin !== "ALL" && t.s !== coin) continue;
-      if (setup === "combined") {
-        if (t.k !== "kumobo_base" && t.k !== "proj_tips" && t.k !== "bermuda") continue;
-      } else if (t.k !== setup) {
-        continue;
-      }
-      const ex = t.e[exitMode];
-      if (!ex) continue;
-      filtered.push({
-        sym: t.s, tf: t.tf, kind: t.k, t: t.t, exT: ex[1], ep: t.ep, exP: ex[2],
-        isLong: t.d === 1, r: Number(ex[0]),
-      });
-    }
-    // Enforce non-overlapping strictly in ENTRY-time order (zero lookahead!)
+  function _dedupeByMode(filtered, perSymbol) {
     filtered.sort((a, b) => a.t - b.t || (a.kind === "bermuda" ? -1 : 1));
     const lastExit = {};
     const out = [];
     for (let i = 0; i < filtered.length; i++) {
       const tr = filtered[i];
-      const key = `${tr.sym}|${tr.tf}`;
+      const key = perSymbol ? tr.sym : `${tr.sym}|${tr.tf}`;
       if (tr.t <= (lastExit[key] || -1)) continue;
       lastExit[key] = tr.exT;
       out.push(tr);
     }
     out.sort((a, b) => a.exT - b.exT || a.t - b.t);
     return out;
+  }
+
+  function _collectEquityTrades() {
+    const merged = [];
+    for (const tf of NATIVE_TFS) {
+      if (!eqTfs.has(tf)) continue;
+      const payload = eqCache[tf];
+      if (!payload || !payload.trades) continue;
+      const raw = payload.trades;
+      for (let i = 0; i < raw.length; i++) {
+        const t = raw[i];
+        if (eqMarket !== "ALL" && (t.m || "crypto") !== eqMarket) continue;
+        if (eqCoin !== "ALL" && t.s !== eqCoin) continue;
+        if (eqSetup === "combined") {
+          if (t.k !== "kumobo_base" && t.k !== "proj_tips" && t.k !== "bermuda") continue;
+        } else if (t.k !== eqSetup) {
+          continue;
+        }
+        const ex = t.e[eqExit];
+        if (!ex) continue;
+        merged.push({
+          sym: t.s, tf: t.tf, kind: t.k, t: t.t, exT: ex[1], ep: t.ep, exP: ex[2],
+          isLong: t.d === 1, r: Number(ex[0]),
+        });
+      }
+    }
+    return _dedupeByMode(merged, overlapMode === "per_symbol");
   }
 
   function _activeMonths(trades) {
@@ -235,9 +260,8 @@
     return Math.max(1, (d1.getUTCFullYear() - d0.getUTCFullYear()) * 12 + (d1.getUTCMonth() - d0.getUTCMonth()) + 1);
   }
 
-  function computeSeries(raw) {
-    const tfs = eqTf === "4h+1d" ? new Set(["4h", "1d"]) : new Set([eqTf]);
-    const allTrades = _filterAndDedupe(raw, eqMarket, eqCoin, eqSetup, eqExit, tfs);
+  function computeSeries() {
+    const allTrades = _collectEquityTrades();
 
     const yearMap = new Map();
     for (let i = 0; i < allTrades.length; i++) {
@@ -443,23 +467,34 @@
     `;
   }
 
+  function overlapControlHtml() {
+    return `
+      <span class="eq-ctrl-lbl eq-spacer">Overlap</span>
+      <div class="rs-sym-group">
+        <button type="button" class="rs-chip ${overlapMode === "per_symbol" ? "active" : ""}" data-ov-mode="per_symbol" title="Max 1 open position per pair across selected TFs">1/Pair</button>
+        <button type="button" class="rs-chip ${overlapMode === "per_tf" ? "active" : ""}" data-ov-mode="per_tf" title="Allow 1 position per (pair, TF)">Per TF</button>
+      </div>
+    `;
+  }
+
   function renderEquity(container) {
-    if (eqLoading) {
-      container.innerHTML = `${headerHtml()}<div class="rs-empty">Loading ${eqTf} equity dataset…</div>`;
+    if (eqLoadingMsg) {
+      container.innerHTML = `${headerHtml()}<div class="rs-empty">${eqLoadingMsg}</div>`;
       bindEvents(container);
       return;
     }
-    if (eqError || !eqData) {
+    const { assets: allAssets, assetMarkets } = getKnownAssets();
+    if (eqError || !allAssets.length) {
       container.innerHTML = `${headerHtml()}<div class="rs-empty">Equity curves unavailable.<div class="rs-err">${eqError || ""}</div></div>`;
       bindEvents(container);
       return;
     }
 
-    const stats = computeSeries(eqData.trades || []);
-    const assetMarkets = eqData.assetMarkets || {};
-    const allAssets = eqData.assets || [];
+    const stats = computeSeries();
     const visAssets = eqMarket === "ALL" ? allAssets : allAssets.filter((s) => (assetMarkets[s] || "crypto") === eqMarket);
     if (eqCoin !== "ALL" && !visAssets.includes(eqCoin)) eqCoin = "ALL";
+    const anyPayload = Object.values(eqCache)[0] || {};
+    const tfLbl = eqTfLabel();
 
     const mktBtns = [
       ["ALL", `ALL ${allAssets.length}`],
@@ -477,8 +512,8 @@
     const exitBtns = EXIT_LIST
       .map(([k, lbl]) => `<button type="button" class="rs-chip ${eqExit === k ? "active" : ""}" data-eq-exit="${k}">${lbl}</button>`)
       .join("");
-    const tfBtns = ["15m", "1h", "4h", "1d", "1w", "4h+1d"]
-      .map((tf) => `<button type="button" class="rs-chip ${eqTf === tf ? "active" : ""}" data-eq-tf="${tf}">${tf}</button>`)
+    const tfBtns = NATIVE_TFS
+      .map((tf) => `<button type="button" class="rs-chip ${eqTfs.has(tf) ? "active" : ""}" data-eq-tf-toggle="${tf}" title="Toggle ${tf} in portfolio">${tf}</button>`)
       .join("");
 
     if (eqYear !== "ALL" && !stats.years.includes(Number(eqYear))) {
@@ -607,8 +642,9 @@
           <div class="rs-sym-group eq-scroll-group">${setupBtns}</div>
         </div>
         <div class="eq-ctrl-row eq-ctrl-row-wrap">
-          <span class="eq-ctrl-lbl">TF</span>
+          <span class="eq-ctrl-lbl" title="Select one or multiple native timeframes">TFs</span>
           <div class="rs-sym-group eq-scroll-group">${tfBtns}</div>
+          ${overlapControlHtml()}
           <span class="eq-ctrl-lbl eq-spacer">Exit</span>
           <div class="rs-sym-group eq-scroll-group">${exitBtns}</div>
           ${accountControlsHtml()}
@@ -637,13 +673,13 @@
         </div>
         <div class="rs-kpi">
           <div class="rs-kpi-k">Win Rate / PF</div>
-          <div class="rs-kpi-v">${stats.wr.toFixed(1)}% <span class="rs-muted">· ${stats.pf.toFixed(2)}</span></div>
+          <div class="rs-kpi-v">${stats.wr.toFixed(1)}% <span class="rs-muted">· ${stats.pf >= 99 ? "∞" : stats.pf.toFixed(2)}</span></div>
           <div class="rs-kpi-s">${stats.wins}W / ${stats.n - stats.wins}L</div>
         </div>
         <div class="rs-kpi">
           <div class="rs-kpi-k">Positions Opened</div>
           <div class="rs-kpi-v">${stats.n.toLocaleString()}</div>
-          <div class="rs-kpi-s">TF: ${eqTf} · ${(stats.n / Math.max(1, stats.totalMonths)).toFixed(1)} / mo</div>
+          <div class="rs-kpi-s">${tfLbl} (${overlapMode === "per_symbol" ? "1/Pair" : "Per TF"}) · ${(stats.n / Math.max(1, stats.totalMonths)).toFixed(1)}/mo</div>
         </div>
       </div>
 
@@ -664,12 +700,11 @@
         </div>
       </div>
 
-      <div class="rs-foot">${eqData.feeNote} · Updated ${eqData.generatedAt} · Note: gap-slippage, funding/swaps &amp; live spread widening are not modeled</div>
+      <div class="rs-foot">${anyPayload.feeNote || ""} · Updated ${anyPayload.generatedAt || ""} · Note: gap-slippage, funding/swaps &amp; live spread widening are not modeled</div>
     `;
 
     bindEvents(container);
 
-    // Interactive SVG crosshair tooltip (mouse + touch)
     const svg = container.querySelector("#eqMainSvg");
     const tip = container.querySelector("#eqTooltip");
     const cx = container.querySelector("#eqCrossX");
@@ -707,7 +742,7 @@
         if (eqScale === "comp") valTxt = `${fmtUsd(p.eqComp)} (DD ${p.ddCompPct.toFixed(1)}%)`;
         else if (eqScale === "fix") valTxt = `${fmtUsd(p.eqFix)} (DD ${fmtUsd(p.ddFixUsd)})`;
         else valTxt = `${p.cumR >= 0 ? "+" : ""}${p.cumR.toFixed(2)}R (DD ${p.ddR.toFixed(1)}R)`;
-        tip.innerHTML = `<strong>${fmtDate(p.exT)}</strong> · ${shortSym(p.sym)}<br/>${p.isLong ? "LONG" : "SHORT"} ${SETUP_SHORT[p.kind] || p.kind} · <span class="${p.r > 0 ? "up" : "down"}">${fmtSign(p.r, 2)}R</span><br/>${valTxt}`;
+        tip.innerHTML = `<strong>${fmtDate(p.exT)}</strong> · ${shortSym(p.sym)} <span class="rs-muted">${p.tf}</span><br/>${p.isLong ? "LONG" : "SHORT"} ${SETUP_SHORT[p.kind] || p.kind} · <span class="${p.r > 0 ? "up" : "down"}">${fmtSign(p.r, 2)}R</span><br/>${valTxt}`;
         const leftPct = Math.min(70, Math.max(4, ((clientX - rect.left) / rect.width) * 100));
         tip.style.left = `${leftPct}%`;
       };
@@ -725,12 +760,25 @@
     }
   }
 
+  function _canUsePrecomputed() {
+    return (
+      cmpCombos === "all31" &&
+      cmpMarket === "ALL" &&
+      cmpCoin === "ALL" &&
+      cmpTfScope === "ALL" &&
+      ((cmpFromYear === "ALL" && cmpToYear === "ALL") || (cmpFromYear === "2020" && cmpToYear === "ALL")) &&
+      tfCombosCache != null
+    );
+  }
+
   function _getCompareYears() {
     const tfs = cmpTfScope === "ALL" ? NATIVE_TFS : [cmpTfScope];
     const yrSet = new Set();
+    let anyLoaded = false;
     for (const tf of tfs) {
       const payload = eqCache[tf];
       if (!payload || !payload.trades) continue;
+      anyLoaded = true;
       const raw = payload.trades;
       for (let i = 0; i < raw.length; i++) {
         const t = raw[i];
@@ -738,6 +786,9 @@
         if (cmpCoin !== "ALL" && t.s !== cmpCoin) continue;
         yrSet.add(new Date(t.t * 1000).getUTCFullYear());
       }
+    }
+    if (!anyLoaded) {
+      for (let y = 2026; y >= 2011; y--) yrSet.add(y);
     }
     return Array.from(yrSet).sort((a, b) => b - a);
   }
@@ -751,20 +802,90 @@
   }
 
   function _computeCompareRows() {
-    const tfs = cmpTfScope === "ALL" ? NATIVE_TFS : [cmpTfScope];
-    const fromY = cmpFromYear === "ALL" ? -Infinity : Number(cmpFromYear);
-    const toY = cmpToYear === "ALL" ? Infinity : Number(cmpToYear);
-    const cacheKey = [cmpMarket, cmpCoin, cmpTfScope, cmpFromYear, cmpToYear, eqStartBal, eqRiskPct, eqScale].join("|");
+    const cacheKey = [cmpMarket, cmpCoin, cmpTfScope, cmpCombos, overlapMode, cmpFromYear, cmpToYear, eqStartBal, eqRiskPct, eqScale].join("|");
     if (cacheKey === cmpCacheKey && cmpRowsCache.length) return cmpRowsCache;
 
-    const rows = [];
-    for (const tf of tfs) {
+    const startBal = Math.max(10, Number(eqStartBal) || 1000);
+    const fixRiskUsd = startBal * Math.max(0.001, Math.min(0.2, (Number(eqRiskPct) || 1) / 100));
+
+    // Fast precomputed path for ALL 24 assets x All 31 TF combos (All Time or 2020+)
+    if (_canUsePrecomputed()) {
+      const src = (cmpFromYear === "2020") ? tfCombosCache.from2020 : tfCombosCache.allTime;
+      const arr = (src && src[overlapMode]) || [];
+      const rows = arr.map((r) => {
+        const finalFix = startBal + fixRiskUsd * r.totR;
+        return {
+          setup: r.s,
+          setupLabel: SETUP_LABEL[r.s] || r.s,
+          tfLabel: r.tfs,
+          exit: r.e,
+          exitLabel: EXIT_LABEL[r.e] || r.e,
+          n: r.n,
+          wr: r.wr,
+          avgR: r.avgR,
+          pf: r.pf,
+          totalR: r.totR,
+          finalUsd: finalFix,
+          isApproxUsd: true,
+          maxDdR: r.ddR,
+          maxDdSort: r.ddR,
+          rDd: r.rDd,
+          posA: r.posA,
+          totA: r.totA,
+          oosAvgR: r.oosAvgR,
+          oosPosA: r.oosPosA,
+          precomp: true,
+        };
+      });
+      cmpCacheKey = cacheKey;
+      cmpRowsCache = rows;
+      return rows;
+    }
+
+    // Live JS path (for specific Market, single Pair, single TF, or custom Year range)
+    const fromY = cmpFromYear === "ALL" ? -Infinity : Number(cmpFromYear);
+    const toY = cmpToYear === "ALL" ? Infinity : Number(cmpToYear);
+    const activeTfs = cmpTfScope === "ALL" ? NATIVE_TFS : [cmpTfScope];
+    const perSymbol = overlapMode === "per_symbol";
+
+    // Pre-bucket trades by (setup, exit, tf)
+    const buckets = new Map();
+    for (const tf of activeTfs) {
       const payload = eqCache[tf];
       if (!payload || !payload.trades) continue;
       const raw = payload.trades;
-      for (const setup of COMPARE_SETUPS) {
+      for (let i = 0; i < raw.length; i++) {
+        const t = raw[i];
+        if (cmpMarket !== "ALL" && (t.m || "crypto") !== cmpMarket) continue;
+        if (cmpCoin !== "ALL" && t.s !== cmpCoin) continue;
         for (const [exitMode] of EXIT_LIST) {
-          const deduped = _filterAndDedupe(raw, cmpMarket, cmpCoin, setup, exitMode, null);
+          const ex = t.e[exitMode];
+          if (!ex) continue;
+          const bKey = `${t.k}|${exitMode}|${tf}`;
+          let arr = buckets.get(bKey);
+          if (!arr) { arr = []; buckets.set(bKey, arr); }
+          arr.push({ sym: t.s, tf: t.tf, kind: t.k, t: t.t, exT: ex[1], r: Number(ex[0]) });
+        }
+      }
+    }
+
+    const subsets = (cmpCombos === "all31" && cmpTfScope === "ALL")
+      ? TF_SUBSETS
+      : activeTfs.map((t) => [t]);
+
+    const rows = [];
+    for (const setup of COMPARE_SETUPS) {
+      for (const [exitMode] of EXIT_LIST) {
+        for (const sub of subsets) {
+          let merged = [];
+          for (const tf of sub) {
+            const b = buckets.get(`${setup}|${exitMode}|${tf}`);
+            if (b && b.length) {
+              for (let j = 0; j < b.length; j++) merged.push(b[j]);
+            }
+          }
+          if (!merged.length) continue;
+          const deduped = _dedupeByMode(merged, perSymbol);
           const trades = (fromY === -Infinity && toY === Infinity)
             ? deduped
             : deduped.filter((tr) => {
@@ -772,18 +893,24 @@
               return yr >= fromY && yr <= toY;
             });
           if (!trades.length) continue;
+
           const m = _calcMetrics(trades);
-          const months = _activeMonths(trades);
-          const avgMoR = m.totalR / months;
-          const avgMoFixUsd = (m.finalFix - m.startBal) / months;
-          const avgMoCompPct = m.finalComp > 0 ? (Math.pow(m.finalComp / m.startBal, 1 / months) - 1) * 100 : -100;
+          const bySym = new Map();
+          let oosSum = 0, oosN = 0;
+          for (let i = 0; i < trades.length; i++) {
+            const tr = trades[i];
+            bySym.set(tr.sym, (bySym.get(tr.sym) || 0) + tr.r);
+            if (tr.t >= TS_2024) { oosSum += tr.r; oosN++; }
+          }
+          let posA = 0;
+          bySym.forEach((v) => { if (v > 0) posA++; });
           const finalUsd = eqScale === "fix" ? m.finalFix : m.finalComp;
-          const avgMo = eqScale === "comp" ? avgMoCompPct : (eqScale === "fix" ? avgMoFixUsd : avgMoR);
           const maxDdSort = eqScale === "comp" ? m.maxDdCompPct : (eqScale === "fix" ? m.maxDdFixUsd : m.maxDdR);
+
           rows.push({
             setup,
             setupLabel: SETUP_LABEL[setup] || setup,
-            tf,
+            tfLabel: sub.join("+"),
             exit: exitMode,
             exitLabel: EXIT_LABEL[exitMode] || exitMode,
             n: m.n,
@@ -792,17 +919,16 @@
             pf: m.pf,
             totalR: m.totalR,
             finalUsd,
-            finalComp: m.finalComp,
-            finalFix: m.finalFix,
-            avgMo,
-            avgMoR,
-            avgMoFixUsd,
-            avgMoCompPct,
-            maxDdSort,
+            isApproxUsd: false,
             maxDdR: m.maxDdR,
             maxDdCompPct: m.maxDdCompPct,
             maxDdFixUsd: m.maxDdFixUsd,
+            maxDdSort,
             rDd: m.rDd,
+            posA,
+            totA: bySym.size,
+            oosAvgR: oosN ? oosSum / oosN : null,
+            precomp: false,
           });
         }
       }
@@ -827,12 +953,19 @@
     const coinBtns = ["ALL", ...visAssets]
       .map((c) => `<button type="button" class="rs-chip ${cmpCoin === c ? "active" : ""}" data-cmp-coin="${c}">${c === "ALL" ? `ALL ${visAssets.length || ""}`.trim() : shortSym(c)}</button>`)
       .join("");
-    const tfBtns = [["ALL", "All 5 TFs"], ...NATIVE_TFS.map((t) => [t, t])]
+    const tfBtns = [["ALL", "All TFs"], ...NATIVE_TFS.map((t) => [t, t])]
       .map(([k, lbl]) => `<button type="button" class="rs-chip ${cmpTfScope === k ? "active" : ""}" data-cmp-tf="${k}">${lbl}</button>`)
       .join("");
-    const minBtns = [10, 30, 100]
+    const comboBtns = [
+      ["all31", "All 31 Combos"],
+      ["single", "Single TF"],
+    ].map(([k, lbl]) => `<button type="button" class="rs-chip ${cmpCombos === k ? "active" : ""}" data-cmp-combos="${k}">${lbl}</button>`).join("");
+    const showBtns = [[10, "Top 10"], [25, "Top 25"], [0, "All"]]
+      .map(([k, lbl]) => `<button type="button" class="rs-chip ${cmpLimit === k ? "active" : ""}" data-cmp-lim="${k}">${lbl}</button>`).join("");
+    const minBtns = [10, 30, 50, 100]
       .map((mn) => `<button type="button" class="rs-chip ${cmpMinTrades === mn ? "active" : ""}" data-cmp-min="${mn}">≥${mn}</button>`)
       .join("");
+
     const cmpYears = _getCompareYears();
     if (cmpFromYear !== "ALL" && cmpYears.length && !cmpYears.includes(Number(cmpFromYear))) cmpFromYear = "ALL";
     if (cmpToYear !== "ALL" && cmpYears.length && !cmpYears.includes(Number(cmpToYear))) cmpToYear = "ALL";
@@ -844,6 +977,7 @@
     const hasYearFilter = cmpFromYear !== "ALL" || cmpToYear !== "ALL";
     const quickYrBtns = [
       ["ALL", "ALL", "All"],
+      ...(cmpYears.includes(2020) ? [["2020", "ALL", "2020+"]] : []),
       ...(cmpYears.includes(2022) ? [["2022", "ALL", "2022+"]] : []),
       ...(cmpYears.includes(2024) ? [["2024", "2024", "2024"]] : []),
       ...(cmpYears.includes(2025) ? [["2025", "2025", "2025"]] : []),
@@ -872,8 +1006,13 @@
           ${hasYearFilter ? `<button type="button" class="eq-reset-btn" id="cmpYearReset">Reset</button>` : ""}
         </div>
         <div class="eq-ctrl-row eq-ctrl-row-wrap">
-          <span class="eq-ctrl-lbl">TF</span>
+          <span class="eq-ctrl-lbl">Space</span>
+          <div class="rs-sym-group">${comboBtns}</div>
+          ${overlapControlHtml()}
+          <span class="eq-ctrl-lbl eq-spacer">TF</span>
           <div class="rs-sym-group eq-scroll-group">${tfBtns}</div>
+          <span class="eq-ctrl-lbl eq-spacer">Show</span>
+          <div class="rs-sym-group">${showBtns}</div>
           <span class="eq-ctrl-lbl eq-spacer">Min N</span>
           <div class="rs-sym-group">${minBtns}</div>
           ${accountControlsHtml()}
@@ -893,28 +1032,31 @@
     }
 
     const allRows = _computeCompareRows();
+    const isPrecomp = allRows.length > 0 && allRows[0].precomp;
     const filtered = allRows.filter((r) => r.n >= cmpMinTrades);
     const mult = cmpSortDir === "asc" ? 1 : -1;
     filtered.sort((a, b) => {
       const av = a[cmpSortKey];
       const bv = b[cmpSortKey];
       if (typeof av === "string") return av.localeCompare(bv) * mult;
-      return ((av || 0) - (bv || 0)) * mult;
+      return ((av ?? -1e9) - (bv ?? -1e9)) * mult;
     });
+    const shown = cmpLimit > 0 ? filtered.slice(0, cmpLimit) : filtered;
 
     const cols = [
       ["setupLabel", "Strategy", "left"],
-      ["tf", "TF", "center"],
+      ["tfLabel", "TF Combo", "left"],
       ["exitLabel", "Exit", "left"],
       ["n", "n", "right"],
       ["wr", "WR%", "right"],
       ["avgR", "avgR", "right"],
       ["pf", "PF", "right"],
       ["totalR", "Total R", "right"],
-      ["finalUsd", `Final (${fmtUsd(eqStartBal)})`, "right"],
-      ["avgMo", "Avg/Mo", "right"],
+      ["finalUsd", isPrecomp ? `Fixed (${fmtUsd(eqStartBal)})` : `Final (${fmtUsd(eqStartBal)})`, "right"],
       ["maxDdSort", "Max DD", "right"],
       ["rDd", "R/DD", "right"],
+      ["posA", "Pos", "center"],
+      ["oosAvgR", "OOS 24+", "right"],
     ];
     const thHtml = cols.map(([key, lbl, align]) => {
       const isAct = cmpSortKey === key;
@@ -922,24 +1064,25 @@
       return `<th class="cmp-th${isAct ? " active" : ""}" data-cmp-sort="${key}" style="text-align:${align}">${lbl}${arrow}</th>`;
     }).join("");
 
-    const bodyHtml = filtered.map((r, idx) => {
+    const bodyHtml = shown.map((r, idx) => {
       const rCls = r.totalR >= 0 ? "up" : "down";
       const usdCls = r.finalUsd >= eqStartBal ? "up" : "down";
-      const moTxt = eqScale === "comp"
-        ? `${r.avgMoCompPct >= 0 ? "+" : ""}${r.avgMoCompPct.toFixed(2)}%`
-        : (eqScale === "fix" ? `${fmtUsd(r.avgMoFixUsd, true)}` : `${r.avgMoR >= 0 ? "+" : ""}${r.avgMoR.toFixed(2)}R`);
-      const ddTxt = eqScale === "comp"
-        ? `${r.maxDdCompPct.toFixed(1)}%`
-        : (eqScale === "fix" ? `${fmtUsd(r.maxDdFixUsd)}` : `${r.maxDdR.toFixed(1)}R`);
-      const rankBadge = idx < 3 && cmpSortDir === "desc" && cmpSortKey !== "setupLabel" && cmpSortKey !== "exitLabel" && cmpSortKey !== "tf"
+      const ddTxt = r.precomp
+        ? `${r.maxDdR.toFixed(1)}R`
+        : (eqScale === "comp" ? `${r.maxDdCompPct.toFixed(1)}%` : (eqScale === "fix" ? `${fmtUsd(r.maxDdFixUsd)}` : `${r.maxDdR.toFixed(1)}R`));
+      const rankBadge = idx < 3 && cmpSortDir === "desc" && !["setupLabel", "exitLabel", "tfLabel"].includes(cmpSortKey)
         ? `<span class="cmp-rank cmp-rank-${idx + 1}">${idx + 1}</span>`
         : `<span class="cmp-rank">${idx + 1}</span>`;
       const pfTxt = r.pf >= 99 ? "∞" : r.pf.toFixed(2);
       const rDdTxt = r.rDd >= 999 ? "∞" : r.rDd.toFixed(1);
+      const posTxt = r.totA > 1 ? `${r.posA}/${r.totA}` : (r.totalR >= 0 ? "✓" : "✕");
+      const posCls = r.totA > 1 ? (r.posA / r.totA >= 0.7 ? "up" : (r.posA / r.totA < 0.5 ? "down" : "")) : (r.totalR >= 0 ? "up" : "down");
+      const oosTxt = r.oosAvgR == null ? "—" : `${fmtSign(r.oosAvgR, 3)}R`;
+      const oosCls = r.oosAvgR == null ? "rs-muted" : (r.oosAvgR >= 0 ? "up" : "down");
       return `
-        <tr class="eq-year-row" data-cmp-open="${r.setup}|${r.tf}|${r.exit}" title="Open in Equity Curve">
+        <tr class="eq-year-row" data-cmp-open="${r.setup}|${r.tfLabel}|${r.exit}" title="Open this exact TF combo in Equity Curve">
           <td class="cmp-td-left">${rankBadge}<strong>${r.setupLabel}</strong></td>
-          <td class="mono" style="text-align:center"><span class="cmp-tf-pill">${r.tf}</span></td>
+          <td class="cmp-td-left"><span class="cmp-tf-pill">${r.tfLabel}</span></td>
           <td class="cmp-td-left rs-muted">${r.exitLabel}</td>
           <td class="mono">${r.n.toLocaleString()}</td>
           <td class="mono">${r.wr.toFixed(1)}%</td>
@@ -947,18 +1090,19 @@
           <td class="mono">${pfTxt}</td>
           <td class="${rCls}"><strong>${r.totalR >= 0 ? "+" : ""}${r.totalR.toFixed(1)}R</strong></td>
           <td class="${usdCls}"><strong>${fmtUsd(r.finalUsd)}</strong></td>
-          <td class="${rCls}">${moTxt}</td>
           <td class="down">${ddTxt}</td>
-          <td class="${r.rDd >= 10 ? "up" : (r.rDd < 0 ? "down" : "")}"><strong>${rDdTxt}</strong></td>
+          <td class="${r.rDd >= 15 ? "up" : (r.rDd < 0 ? "down" : "")}"><strong>${rDdTxt}</strong></td>
+          <td class="mono ${posCls}" style="text-align:center">${posTxt}</td>
+          <td class="${oosCls}">${oosTxt}</td>
         </tr>
       `;
     }).join("");
 
-    const topWinner = filtered[0];
+    const topWinner = shown[0];
     const scopeTxt = cmpCoin !== "ALL"
       ? `${cmpCoin}`
       : (cmpMarket === "ALL" ? `All ${allAssets.length || 24} Assets` : `${cmpMarket.toUpperCase()} (${visAssets.length})`);
-    const sizingTxt = eqScale === "comp" ? `${eqRiskPct}% Comp` : (eqScale === "fix" ? `Fixed $${Math.round(eqStartBal * eqRiskPct / 100)}/R` : "Cum R");
+    const engineTag = isPrecomp ? "Precomputed 930-combo cache (instant)" : `Live JS sweep (${allRows.length} combos)`;
 
     container.innerHTML = `
       ${headerHtml()}
@@ -968,39 +1112,39 @@
         <div class="rs-kpi">
           <div class="rs-kpi-k">Scope · ${periodTag}</div>
           <div class="rs-kpi-v">${scopeTxt}</div>
-          <div class="rs-kpi-s">${filtered.length} / ${allRows.length} combos (≥${cmpMinTrades} trades)</div>
+          <div class="rs-kpi-s">Showing ${shown.length} / ${filtered.length} (≥${cmpMinTrades} trades) · ${overlapMode === "per_symbol" ? "1/Pair" : "Per TF"}</div>
         </div>
         <div class="rs-kpi">
           <div class="rs-kpi-k">#1 by ${cols.find((c) => c[0] === cmpSortKey)?.[1] || cmpSortKey}</div>
           <div class="rs-kpi-v up">${topWinner ? `${topWinner.setupLabel}` : "—"}</div>
-          <div class="rs-kpi-s">${topWinner ? `${topWinner.tf} · ${topWinner.exitLabel}` : "No combos"}</div>
+          <div class="rs-kpi-s">${topWinner ? `${topWinner.tfLabel} · ${topWinner.exitLabel}` : "No combos"}</div>
         </div>
         <div class="rs-kpi">
           <div class="rs-kpi-k">#1 Return (${fmtUsd(eqStartBal)})</div>
           <div class="rs-kpi-v ${topWinner && topWinner.finalUsd >= eqStartBal ? "up" : "down"}">${topWinner ? fmtUsd(topWinner.finalUsd) : "—"}</div>
-          <div class="rs-kpi-s">${topWinner ? `${topWinner.totalR >= 0 ? "+" : ""}${topWinner.totalR.toFixed(1)}R · ${sizingTxt}` : ""}</div>
+          <div class="rs-kpi-s">${topWinner ? `${topWinner.totalR >= 0 ? "+" : ""}${topWinner.totalR.toFixed(1)}R · ${isPrecomp ? `Fixed $${Math.round(eqStartBal * eqRiskPct / 100)}/R` : eqScale}` : ""}</div>
         </div>
         <div class="rs-kpi">
-          <div class="rs-kpi-k">#1 Risk-Adjusted</div>
-          <div class="rs-kpi-v">${topWinner ? `${topWinner.rDd >= 999 ? "∞" : topWinner.rDd.toFixed(1)} R/DD` : "—"}</div>
-          <div class="rs-kpi-s">${topWinner ? `WR ${topWinner.wr.toFixed(1)}% · PF ${topWinner.pf >= 99 ? "∞" : topWinner.pf.toFixed(2)}` : ""}</div>
+          <div class="rs-kpi-k">#1 Durability (OOS 24+)</div>
+          <div class="rs-kpi-v ${topWinner && topWinner.oosAvgR != null && topWinner.oosAvgR >= 0 ? "up" : ""}">${topWinner && topWinner.oosAvgR != null ? `${fmtSign(topWinner.oosAvgR, 3)}R` : "—"}</div>
+          <div class="rs-kpi-s">${topWinner ? `R/DD ${topWinner.rDd >= 999 ? "∞" : topWinner.rDd.toFixed(1)} · Pos ${topWinner.posA}/${topWinner.totA}` : ""}</div>
         </div>
       </div>
 
       <div class="rs-panel">
         <div class="eq-panel-hdr">
-          <div class="rs-panel-title">Strategy Leaderboard · ${scopeTxt} · ${periodTag}</div>
-          <span class="eq-panel-hint">Click header to sort · Tap row → Equity curve</span>
+          <div class="rs-panel-title">Leaderboard · ${scopeTxt} · ${periodTag}</div>
+          <span class="eq-panel-hint">Click header to sort · Tap row → Equity (${overlapMode === "per_symbol" ? "1/Pair" : "Per TF"})</span>
         </div>
         <div class="rs-table-scroll">
           <table class="rs-table rs-clickable cmp-table">
             <thead><tr>${thHtml}</tr></thead>
-            <tbody>${bodyHtml || `<tr><td colspan="12" class="rs-muted" style="text-align:center">No combos meet Min N ≥ ${cmpMinTrades}.</td></tr>`}</tbody>
+            <tbody>${bodyHtml || `<tr><td colspan="13" class="rs-muted" style="text-align:center">No combos meet Min N ≥ ${cmpMinTrades}.</td></tr>`}</tbody>
           </table>
         </div>
       </div>
 
-      <div class="rs-foot">Market-realistic round-trip fees (Crypto 0.08% · Forex 0.01% · Commodity/Index 0.02%) · Non-overlapping per symbol/TF · Zero-leak bar-close</div>
+      <div class="rs-foot">${engineTag} · Always check OOS 24+ &amp; Pos assets to avoid overfitting across 930 combinations</div>
     `;
 
     bindEvents(container);
@@ -1019,12 +1163,11 @@
       });
     });
 
-    // Shared account controls
+    // Shared account & overlap controls
     const balInp = container.querySelector("#eqStartBalInp");
     if (balInp) {
       balInp.addEventListener("change", () => {
-        const v = Math.max(50, Math.min(1e7, Number(balInp.value) || 1000));
-        eqStartBal = v;
+        eqStartBal = Math.max(50, Math.min(1e7, Number(balInp.value) || 1000));
         cmpCacheKey = "";
         renderActive(container);
       });
@@ -1043,6 +1186,13 @@
         renderActive(container);
       });
     });
+    container.querySelectorAll("[data-ov-mode]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        overlapMode = btn.getAttribute("data-ov-mode");
+        cmpCacheKey = "";
+        renderActive(container);
+      });
+    });
 
     // Equity tab controls
     container.querySelectorAll("[data-eq-mkt]").forEach((btn) => {
@@ -1057,13 +1207,17 @@
     container.querySelectorAll("[data-eq-exit]").forEach((btn) => {
       btn.addEventListener("click", () => { eqExit = btn.getAttribute("data-eq-exit"); renderEquity(container); });
     });
-    container.querySelectorAll("[data-eq-tf]").forEach((btn) => {
+    container.querySelectorAll("[data-eq-tf-toggle]").forEach((btn) => {
       btn.addEventListener("click", async () => {
-        const nextTf = btn.getAttribute("data-eq-tf");
-        if (nextTf === eqTf && eqCache[nextTf]) return;
-        eqTf = nextTf;
-        if (eqCache[eqTf]) { eqData = eqCache[eqTf]; eqError = null; renderEquity(container); return; }
-        await loadEquityTf(container, eqTf, false);
+        const tf = btn.getAttribute("data-eq-tf-toggle");
+        if (eqTfs.has(tf)) {
+          if (eqTfs.size <= 1) return; // keep at least 1 active TF
+          eqTfs.delete(tf);
+          renderEquity(container);
+        } else {
+          eqTfs.add(tf);
+          await ensureEquityTfs(container, Array.from(eqTfs), false);
+        }
       });
     });
     const yrSel = container.querySelector("#eqYearSel");
@@ -1090,59 +1244,67 @@
 
     // Compare tab controls
     container.querySelectorAll("[data-cmp-mkt]").forEach((btn) => {
-      btn.addEventListener("click", () => { cmpMarket = btn.getAttribute("data-cmp-mkt"); cmpCoin = "ALL"; cmpCacheKey = ""; renderCompare(container); });
+      btn.addEventListener("click", async () => {
+        cmpMarket = btn.getAttribute("data-cmp-mkt"); cmpCoin = "ALL"; cmpCacheKey = "";
+        await ensureCompareData(container, false);
+      });
     });
     container.querySelectorAll("[data-cmp-coin]").forEach((btn) => {
-      btn.addEventListener("click", () => { cmpCoin = btn.getAttribute("data-cmp-coin"); cmpCacheKey = ""; renderCompare(container); });
+      btn.addEventListener("click", async () => {
+        cmpCoin = btn.getAttribute("data-cmp-coin"); cmpCacheKey = "";
+        await ensureCompareData(container, false);
+      });
     });
     container.querySelectorAll("[data-cmp-tf]").forEach((btn) => {
       btn.addEventListener("click", async () => {
-        cmpTfScope = btn.getAttribute("data-cmp-tf");
-        cmpCacheKey = "";
+        cmpTfScope = btn.getAttribute("data-cmp-tf"); cmpCacheKey = "";
         await ensureCompareData(container, false);
       });
+    });
+    container.querySelectorAll("[data-cmp-combos]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        cmpCombos = btn.getAttribute("data-cmp-combos"); cmpCacheKey = "";
+        await ensureCompareData(container, false);
+      });
+    });
+    container.querySelectorAll("[data-cmp-lim]").forEach((btn) => {
+      btn.addEventListener("click", () => { cmpLimit = Number(btn.getAttribute("data-cmp-lim")); renderCompare(container); });
     });
     container.querySelectorAll("[data-cmp-min]").forEach((btn) => {
       btn.addEventListener("click", () => { cmpMinTrades = Number(btn.getAttribute("data-cmp-min")) || 30; renderCompare(container); });
     });
     container.querySelectorAll("[data-cmp-yr-preset]").forEach((btn) => {
-      btn.addEventListener("click", () => {
+      btn.addEventListener("click", async () => {
         const [fy, ty] = btn.getAttribute("data-cmp-yr-preset").split("|");
         cmpFromYear = fy;
         cmpToYear = ty;
         cmpCacheKey = "";
-        renderCompare(container);
+        await ensureCompareData(container, false);
       });
     });
     const cFrom = container.querySelector("#cmpFromYearSel");
     if (cFrom) {
-      cFrom.addEventListener("change", () => {
+      cFrom.addEventListener("change", async () => {
         cmpFromYear = cFrom.value;
-        if (cmpFromYear !== "ALL" && cmpToYear !== "ALL" && Number(cmpFromYear) > Number(cmpToYear)) {
-          cmpToYear = cmpFromYear;
-        }
+        if (cmpFromYear !== "ALL" && cmpToYear !== "ALL" && Number(cmpFromYear) > Number(cmpToYear)) cmpToYear = cmpFromYear;
         cmpCacheKey = "";
-        renderCompare(container);
+        await ensureCompareData(container, false);
       });
     }
     const cTo = container.querySelector("#cmpToYearSel");
     if (cTo) {
-      cTo.addEventListener("change", () => {
+      cTo.addEventListener("change", async () => {
         cmpToYear = cTo.value;
-        if (cmpFromYear !== "ALL" && cmpToYear !== "ALL" && Number(cmpToYear) < Number(cmpFromYear)) {
-          cmpFromYear = cmpToYear;
-        }
+        if (cmpFromYear !== "ALL" && cmpToYear !== "ALL" && Number(cmpToYear) < Number(cmpFromYear)) cmpFromYear = cmpToYear;
         cmpCacheKey = "";
-        renderCompare(container);
+        await ensureCompareData(container, false);
       });
     }
     const cRst = container.querySelector("#cmpYearReset");
     if (cRst) {
-      cRst.addEventListener("click", () => {
-        cmpFromYear = "ALL";
-        cmpToYear = "ALL";
-        cmpCacheKey = "";
-        renderCompare(container);
+      cRst.addEventListener("click", async () => {
+        cmpFromYear = "ALL"; cmpToYear = "ALL"; cmpCacheKey = "";
+        await ensureCompareData(container, false);
       });
     }
     container.querySelectorAll("[data-cmp-sort]").forEach((th) => {
@@ -1151,29 +1313,24 @@
         if (cmpSortKey === key) cmpSortDir = cmpSortDir === "desc" ? "asc" : "desc";
         else {
           cmpSortKey = key;
-          cmpSortDir = (key === "setupLabel" || key === "exitLabel" || key === "tf") ? "asc" : "desc";
+          cmpSortDir = ["setupLabel", "exitLabel", "tfLabel"].includes(key) ? "asc" : "desc";
         }
         renderCompare(container);
       });
     });
     container.querySelectorAll("[data-cmp-open]").forEach((tr) => {
       tr.addEventListener("click", async () => {
-        const [setup, tf, exit] = tr.getAttribute("data-cmp-open").split("|");
+        const [setup, tfStr, exit] = tr.getAttribute("data-cmp-open").split("|");
+        const tfs = tfStr.split("+").filter((t) => NATIVE_TFS.includes(t));
         eqMarket = cmpMarket;
         eqCoin = cmpCoin;
         eqSetup = setup;
-        eqTf = tf;
+        eqTfs = new Set(tfs.length ? tfs : ["4h"]);
         eqExit = exit;
         eqYear = (cmpFromYear !== "ALL" && cmpFromYear === cmpToYear) ? cmpFromYear : "ALL";
         eqMonth = "ALL";
         activeTab = "equity";
-        if (eqCache[tf]) {
-          eqData = eqCache[tf];
-          eqError = null;
-          renderEquity(container);
-        } else {
-          await loadEquityTf(container, tf, false);
-        }
+        await ensureEquityTfs(container, Array.from(eqTfs), false);
       });
     });
 
@@ -1183,43 +1340,61 @@
     if (close && App.closeResearch) close.addEventListener("click", () => App.closeResearch());
   }
 
-  async function loadEquityTf(container, tf, force = false) {
-    if (!force && eqCache[tf]) { eqData = eqCache[tf]; eqError = null; renderEquity(container); return; }
-    eqLoading = true; eqError = null; renderEquity(container);
+  async function ensureEquityTfs(container, tfList, force = false) {
+    const needed = tfList.filter((tf) => force || !eqCache[tf]);
+    if (!needed.length) {
+      eqLoadingMsg = ""; eqError = null;
+      renderEquity(container);
+      return;
+    }
+    eqError = null;
     try {
-      const payload = await App.api.getEquity(tf);
-      eqCache[tf] = payload;
-      eqData = payload;
+      for (let i = 0; i < needed.length; i++) {
+        const tf = needed[i];
+        eqLoadingMsg = `Loading ${i + 1}/${needed.length} timeframes (${tf})…`;
+        renderEquity(container);
+        eqCache[tf] = await App.api.getEquity(tf);
+      }
       cmpCacheKey = "";
     } catch (err) {
-      eqError = err.message || `Missing equity curves for ${tf}`;
+      eqError = err.message || "Failed to load equity dataset";
     } finally {
-      eqLoading = false;
+      eqLoadingMsg = "";
       renderEquity(container);
     }
   }
 
   async function ensureCompareData(container, force = false) {
-    const needed = (cmpTfScope === "ALL" ? NATIVE_TFS : [cmpTfScope]).filter((tf) => force || !eqCache[tf]);
-    if (!needed.length) {
-      cmpLoadingMsg = "";
-      cmpError = null;
-      renderCompare(container);
-      return;
-    }
+    const wantPrecomp = (
+      cmpCombos === "all31" &&
+      cmpMarket === "ALL" &&
+      cmpCoin === "ALL" &&
+      cmpTfScope === "ALL" &&
+      ((cmpFromYear === "ALL" && cmpToYear === "ALL") || (cmpFromYear === "2020" && cmpToYear === "ALL"))
+    );
     cmpError = null;
     try {
+      if (wantPrecomp) {
+        if (force || !tfCombosCache) {
+          cmpLoadingMsg = "Loading 930 TF-combination summary…";
+          renderCompare(container);
+          tfCombosCache = await App.api.getTfCombos();
+          cmpCacheKey = "";
+        }
+        cmpLoadingMsg = "";
+        renderCompare(container);
+        return;
+      }
+      const needed = (cmpTfScope === "ALL" ? NATIVE_TFS : [cmpTfScope]).filter((tf) => force || !eqCache[tf]);
       for (let i = 0; i < needed.length; i++) {
         const tf = needed[i];
         cmpLoadingMsg = `Loading ${i + 1}/${needed.length} timeframes (${tf})…`;
         renderCompare(container);
-        const payload = await App.api.getEquity(tf);
-        eqCache[tf] = payload;
-        if (!eqData && tf === eqTf) eqData = payload;
+        eqCache[tf] = await App.api.getEquity(tf);
       }
       cmpCacheKey = "";
     } catch (err) {
-      cmpError = err.message || "Failed to load timeframe datasets";
+      cmpError = err.message || "Failed to load compare datasets";
     } finally {
       cmpLoadingMsg = "";
       renderCompare(container);
@@ -1232,6 +1407,6 @@
       await ensureCompareData(container, force);
       return;
     }
-    await loadEquityTf(container, eqTf, force);
+    await ensureEquityTfs(container, Array.from(eqTfs), force);
   };
 })(window);
