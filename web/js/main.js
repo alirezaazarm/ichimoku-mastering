@@ -232,36 +232,12 @@
       } else if (obj.id === "positions") {
         const pc = state.positionsConfig;
         const st = state.positionsMeta.stats;
-        const stTxt = st && st.closed ? `${st.winRate}% · ${st.avgRGross >= 0 ? "+" : ""}${st.avgRGross}R · best ${st.bestR}R` : "—";
+        const stTxt = st && st.closed ? `${st.winRate}% · ${st.avgRGross >= 0 ? "+" : ""}${st.avgRGross}R · best ${st.bestR}R` : "No trades on this pair";
         extraHtml = `
-          <div class="obj-compact-row pos-ctrl-row ${checked ? "" : "dimmed"}">
-            <select id="posExitModeSel" class="setting-select pos-sel" title="Exit mode">
-              <option value="kumo_trail" ${pc.exitMode === "kumo_trail" ? "selected" : ""}>Kumo Trail</option>
-              <option value="kijun_trail" ${pc.exitMode === "kijun_trail" ? "selected" : ""}>Kijun Trail</option>
-              <option value="tenkan_trail" ${pc.exitMode === "tenkan_trail" ? "selected" : ""}>Tenkan Trail</option>
-              <option value="bermuda_tp" ${pc.exitMode === "bermuda_tp" ? "selected" : ""}>Bermuda TP</option>
-              <option value="fixed_1_2" ${pc.exitMode === "fixed_1_2" ? "selected" : ""}>Fixed 1:2</option>
-            </select>
-            <select id="posObjFilterSel" class="setting-select pos-sel" title="Entry setup (matches Research → Equity)">
-              <option value="dbl_ichi" ${pc.objFilter === "dbl_ichi" ? "selected" : ""}>Dbl Ichi ★</option>
-              <option value="all5_align" ${pc.objFilter === "all5_align" ? "selected" : ""}>All-5 Align ★</option>
-              <option value="double_pinch" ${pc.objFilter === "double_pinch" ? "selected" : ""}>Dbl Pinch</option>
-              <option value="kumobo_base" ${pc.objFilter === "kumobo_base" ? "selected" : ""}>KumoBO Base ★</option>
-              <option value="kumobo_mid" ${pc.objFilter === "kumobo_mid" ? "selected" : ""}>KumoBO MID ★</option>
-              <option value="futsqueeze" ${pc.objFilter === "futsqueeze" ? "selected" : ""}>FutSqueeze</option>
-              <option value="futtwist" ${pc.objFilter === "futtwist" ? "selected" : ""}>FutTwist</option>
-              <option value="combined" ${pc.objFilter === "combined" ? "selected" : ""}>Combined</option>
-              <option value="proj_tips" ${pc.objFilter === "proj_tips" ? "selected" : ""}>Proj Tips ★</option>
-              <option value="bermuda" ${pc.objFilter === "bermuda" ? "selected" : ""}>Bermuda</option>
-              <option value="flats" ${pc.objFilter === "flats" ? "selected" : ""}>Flats (SpanB ★)</option>
-              <option value="all" ${pc.objFilter === "all" ? "selected" : ""}>All</option>
-            </select>
-            <div class="seg-toggle" style="width:100%;justify-content:center" role="group" aria-label="Sniper mode">
-              <button type="button" class="seg-btn ${!pc.sniperOnly ? "active" : ""}" data-sniper-mode="all" style="flex:1">All</button>
-              <button type="button" class="seg-btn ${pc.sniperOnly ? "active" : ""}" data-sniper-mode="sniper" style="flex:1">Sniper ★</button>
-            </div>
-            <div class="pos-mini-stat">${stTxt}</div>
-          </div>`;
+          <button type="button" class="pos-link-sub ${checked ? "" : "dimmed"}" id="posOpenEquityBtn" title="Change setup in Research → Equity">
+            <span class="pos-link-lbl">${pc.label || "Equity setup"}</span>
+            <span class="pos-mini-stat">${stTxt}</span>
+          </button>`;
       }
 
       const rBoxToggle = (obj.id === "flats" || obj.id === "tips")
@@ -361,30 +337,8 @@
     const b2 = document.getElementById("atr020Btn"); if (b2) b2.addEventListener("click", () => applyAtrTol(0.2));
     const b35 = document.getElementById("atr035Btn"); if (b35) b35.addEventListener("click", () => applyAtrTol(0.35));
 
-    const exitSel = document.getElementById("posExitModeSel");
-    if (exitSel) exitSel.addEventListener("change", () => {
-      state.positionsConfig.exitMode = exitSel.value;
-      savePositionsConfig();
-      loadPositions();
-    });
-    const objSel = document.getElementById("posObjFilterSel");
-    if (objSel) objSel.addEventListener("change", () => {
-      state.positionsConfig.objFilter = objSel.value;
-      savePositionsConfig();
-      loadPositions();
-    });
-    el.objectsList.querySelectorAll("[data-sniper-mode]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const next = btn.dataset.sniperMode === "sniper";
-        if (state.positionsConfig.sniperOnly === next) return;
-        state.positionsConfig.sniperOnly = next;
-        savePositionsConfig();
-        el.objectsList.querySelectorAll("[data-sniper-mode]").forEach((b) => {
-          b.classList.toggle("active", (b.dataset.sniperMode === "sniper") === next);
-        });
-        loadPositions();
-      });
-    });
+    const posOpenBtn = document.getElementById("posOpenEquityBtn");
+    if (posOpenBtn) posOpenBtn.addEventListener("click", () => setResearchOpen(true));
 
     el.objectsList.querySelectorAll("[data-bermuda-mode]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -602,15 +556,25 @@
     }
     try {
       const pc = state.positionsConfig;
-      const data = await api.getPositions({
-        market: state.market, source: state.source, symbol: state.symbol, tf: state.tf,
-        exitMode: pc.exitMode, objFilter: pc.objFilter, sniperOnly: pc.sniperOnly, minLen: pc.minLen, tolAtr: state.atrTol,
+      const data = await api.getPositionsEquity({
+        symbol: state.symbol,
+        mode: pc.mode || "portfolio",
+        marketFilter: pc.marketFilter || "ALL",
+        assetFilter: pc.assetFilter || "ALL",
+        tfs: pc.tfs || ["4h", "1w"],
+        setup: pc.setup || "kumobo_base",
+        exitMode: pc.exitMode || "kumo_trail",
+        overlap: pc.overlap || "per_symbol",
+        htf: pc.htf || "4h",
+        ltf: pc.ltf || "1h",
+        sig: pc.sig || "kumobo_base",
+        trig: pc.trig || "all5",
       });
       state.positions = data.positions || [];
       state.positionsMeta = { count: (data.positions || []).length, stats: data.stats || null };
       const st = data.stats;
       const mini = el.objectsList.querySelector(".pos-mini-stat");
-      if (mini) mini.textContent = st && st.closed ? `${st.winRate}% · ${st.avgRGross >= 0 ? "+" : ""}${st.avgRGross}R · best ${st.bestR}R` : "—";
+      if (mini) mini.textContent = st && st.closed ? `${st.winRate}% · ${st.avgRGross >= 0 ? "+" : ""}${st.avgRGross}R · best ${st.bestR}R` : "No trades on this pair";
     } catch (err) {
       console.error(err);
       state.positions = []; state.positionsMeta = { count: 0, stats: null };
@@ -619,6 +583,42 @@
       overlayApi.schedule();
     }
   }
+
+  App.openChartWithSetup = async function openChartWithSetup(cfg) {
+    state.positionsConfig = { ...state.positionsConfig, ...cfg };
+    savePositionsConfig();
+    state.objectVisibility.positions = true;
+    saveVisibility();
+    if (document.documentElement.classList.contains("is-mobile")) {
+      setMobilePanel("chart");
+    } else {
+      setResearchOpen(false);
+    }
+    let needSymbolSwitch = false;
+    if (cfg.assetFilter && cfg.assetFilter !== "ALL") {
+      if (state.symbol.toUpperCase() !== cfg.assetFilter.toUpperCase()) {
+        const meta = state.symbolsMeta.find((m) => m.symbol.toUpperCase() === cfg.assetFilter.toUpperCase());
+        if (meta) {
+          state.market = meta.market; state.source = meta.source; state.symbol = meta.symbol;
+          needSymbolSwitch = true;
+        }
+      }
+    } else if (cfg.marketFilter && cfg.marketFilter !== "ALL" && state.market !== cfg.marketFilter) {
+      const meta = state.symbolsMeta.find((m) => m.market === cfg.marketFilter);
+      if (meta) {
+        state.market = meta.market; state.source = meta.source; state.symbol = meta.symbol;
+        needSymbolSwitch = true;
+      }
+    }
+    renderObjectsList();
+    if (needSymbolSwitch) {
+      updateHeaderPair();
+      renderWatchlist();
+      await loadInitialCandles();
+    } else {
+      await loadPositions();
+    }
+  };
 
   async function loadInitialCandles() {
     state.loading = true;

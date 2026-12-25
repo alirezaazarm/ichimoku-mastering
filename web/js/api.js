@@ -59,6 +59,23 @@
       const q = new URLSearchParams({ htf, ltf, sig, trig, exit_mode: exitMode });
       return fetchJson(`/api/ichimoku/mtf-equity?${q}`);
     },
+    getPositionsEquity: ({ symbol, mode = "portfolio", marketFilter = "ALL", assetFilter = "ALL", tfs = ["4h", "1w"], setup = "kumobo_base", exitMode = "kumo_trail", overlap = "per_symbol", htf = "4h", ltf = "1h", sig = "kumobo_base", trig = "all5" }) => {
+      const q = new URLSearchParams({
+        symbol,
+        mode,
+        market_filter: marketFilter,
+        asset_filter: assetFilter,
+        tfs: Array.isArray(tfs) ? tfs.join(",") : String(tfs),
+        setup,
+        exit_mode: exitMode,
+        overlap,
+        htf,
+        ltf,
+        sig,
+        trig,
+      });
+      return fetchJson(`/api/ichimoku/positions-equity?${q}`);
+    },
     getPositions: ({ market, source, symbol, tf, exitMode = "kumo_trail", objFilter = "all", sniperOnly = true, minLen = 10, tolAtr = 0 }) => {
       const q = new URLSearchParams({
         market, source, symbol, tf,

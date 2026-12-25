@@ -1647,6 +1647,46 @@ html, body {
   padding: 4px 8px;
   cursor: pointer;
 }
+.eq-chart-cta {
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(16, 185, 129, 0.55);
+  color: #34d399;
+  border-radius: 7px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 5px 11px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+.eq-chart-cta:hover {
+  background: rgba(16, 185, 129, 0.24);
+  border-color: #34d399;
+}
+.pos-link-sub {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  margin-top: 2px;
+  padding: 5px 9px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  cursor: pointer;
+  text-align: left;
+}
+.pos-link-sub:hover { border-color: var(--border-strong); background: var(--bg-hover); }
+.pos-link-sub.dimmed { opacity: 0.45; }
+.pos-link-lbl {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #34d399;
+}
 .eq-year-row { cursor: pointer; }
 .eq-year-row:hover td { background: var(--bg-hover); }
 .eq-year-row.active td { background: var(--accent-soft); color: var(--accent); font-weight: 600; }

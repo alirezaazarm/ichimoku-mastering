@@ -317,6 +317,22 @@
       if (isObjectVisible("positions", false)) renderPositions();
     }
 
+    function timeToXSnap(ts) {
+      const direct = chartApi.timeToX(ts);
+      if (direct != null) return direct;
+      const bars = state.bars;
+      if (!bars || !bars.length) return null;
+      let lo = 0, hi = bars.length - 1;
+      if (ts <= bars[0].time) return chartApi.timeToX(bars[0].time);
+      if (ts >= bars[hi].time) return chartApi.timeToX(bars[hi].time);
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (bars[mid].time <= ts) lo = mid;
+        else hi = mid - 1;
+      }
+      return chartApi.timeToX(bars[lo].time);
+    }
+
     function renderPositions() {
       const items = state.positions;
       if (!items || !items.length || !state.bars.length) return;
@@ -324,13 +340,13 @@
       const h = canvas.clientHeight || 0;
       const firstTs = state.bars[0].time;
       const lastTs = state.bars[state.bars.length - 1].time;
-      const rightEdgeX = Math.min(w, chartApi.timeToX(lastTs) ?? w);
+      const rightEdgeX = Math.min(w, timeToXSnap(lastTs) ?? w);
 
       for (let i = 0; i < items.length; i++) {
         const p = items[i];
         if (p.exitTime < firstTs || p.entryTime > lastTs) continue;
-        const x1Raw = p.entryTime < firstTs ? -20 : chartApi.timeToX(p.entryTime);
-        const x2Raw = p.exitTime > lastTs ? rightEdgeX : chartApi.timeToX(p.exitTime);
+        const x1Raw = p.entryTime < firstTs ? -20 : timeToXSnap(p.entryTime);
+        const x2Raw = p.exitTime > lastTs ? rightEdgeX : timeToXSnap(p.exitTime);
         if (x1Raw == null || x2Raw == null) continue;
         const x1 = Math.max(-20, x1Raw);
         const x2 = Math.min(w + 20, Math.max(x1 + 10, x2Raw));
@@ -404,8 +420,9 @@
           ctx.fill();
         }
 
-        // 6) Crisp R badge
-        const rTxt = `${p.rGross >= 0 ? "+" : ""}${Number(p.rGross).toFixed(p.rGross >= 10 || p.rGross <= -10 ? 1 : 2)}R`;
+        // 6) Crisp R badge (includes TF tag when coming from Equity setup)
+        const rNum = `${p.rGross >= 0 ? "+" : ""}${Number(p.rGross).toFixed(p.rGross >= 10 || p.rGross <= -10 ? 1 : 2)}R`;
+        const rTxt = p.tfLabel ? `${p.tfLabel} ${rNum}` : rNum;
         ctx.font = "600 10px 'JetBrains Mono', monospace";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";

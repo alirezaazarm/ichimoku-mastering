@@ -811,12 +811,15 @@
       ${headerHtml()}
 
       <div class="rs-panel eq-controls-panel">
-        <div class="eq-ctrl-row">
-          <span class="eq-ctrl-lbl">Mode</span>
-          <div class="rs-sym-group">
-            <button type="button" class="rs-chip ${eqMode === "portfolio" ? "active" : ""}" data-eq-mode="portfolio">Portfolio (TFs)</button>
-            <button type="button" class="rs-chip ${eqMode === "mtf" ? "active" : ""}" data-eq-mode="mtf">HTF → LTF</button>
+        <div class="eq-ctrl-row eq-ctrl-row-wrap" style="justify-content:space-between">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <span class="eq-ctrl-lbl">Mode</span>
+            <div class="rs-sym-group">
+              <button type="button" class="rs-chip ${eqMode === "portfolio" ? "active" : ""}" data-eq-mode="portfolio">Portfolio (TFs)</button>
+              <button type="button" class="rs-chip ${eqMode === "mtf" ? "active" : ""}" data-eq-mode="mtf">HTF → LTF</button>
+            </div>
           </div>
+          <button type="button" class="eq-chart-cta" id="eqViewChartBtn" title="Show these exact positions on the chart across all timeframes & selected pairs">View on Chart ↗</button>
         </div>
         <div class="eq-ctrl-row">
           <span class="eq-ctrl-lbl">Market</span>
@@ -1656,6 +1659,36 @@
       th.addEventListener("mouseenter", () => _showColTip(th, th.getAttribute("data-th-hover-lbl"), k));
       th.addEventListener("mouseleave", _hideColTip);
     });
+
+    // View active Equity setup positions straight on the live chart (ALL TFs & selected pairs!)
+    const viewBtn = container.querySelector("#eqViewChartBtn");
+    if (viewBtn && App.openChartWithSetup) {
+      viewBtn.addEventListener("click", () => {
+        if (eqMode === "mtf") {
+          const [htf, ltf] = eqMtfPair.split("->");
+          App.openChartWithSetup({
+            mode: "mtf",
+            label: `${htf}→${ltf} · ${MTF_SIG_LBL[eqMtfSig] || eqMtfSig}→${MTF_TRIG_LBL[eqMtfTrig] || eqMtfTrig}`,
+            marketFilter: eqMarket,
+            assetFilter: eqCoin,
+            htf, ltf, sig: eqMtfSig, trig: eqMtfTrig, exitMode: eqMtfExit,
+            overlap: "per_symbol",
+          });
+        } else {
+          const tfs = NATIVE_TFS.filter((t) => eqTfs.has(t));
+          App.openChartWithSetup({
+            mode: "portfolio",
+            label: `${SETUP_LABEL[eqSetup] || eqSetup} · ${tfs.join("+")}`,
+            marketFilter: eqMarket,
+            assetFilter: eqCoin,
+            setup: eqSetup,
+            exitMode: eqExit,
+            tfs,
+            overlap: overlapMode,
+          });
+        }
+      });
+    }
 
     // Equity mode switch (Portfolio vs HTF -> LTF)
     container.querySelectorAll("[data-eq-mode]").forEach((btn) => {

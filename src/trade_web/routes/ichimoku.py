@@ -280,3 +280,131 @@ def get_mtf_equity(
         _MTF_EQ_CACHE.pop(next(iter(_MTF_EQ_CACHE)))
     _MTF_EQ_CACHE[key] = payload
     return payload
+
+
+@router.get("/positions-equity")
+def get_positions_from_equity(
+    symbol: str = Query("BTCUSD", min_length=1, max_length=32),
+    mode: str = Query("portfolio"),
+    market_filter: str = Query("ALL"),
+    asset_filter: str = Query("ALL"),
+    tfs: str = Query("4h,1w"),
+    setup: str = Query("kumobo_base"),
+    exit_mode: str = Query("kumo_trail"),
+    overlap: str = Query("per_symbol"),
+    htf: str = Query("4h"),
+    ltf: str = Query("1h"),
+    sig: str = Query("kumobo_base"),
+    trig: str = Query("all5"),
+) -> dict[str, Any]:
+    """Return exact active Equity setup positions for `symbol` so Chart draws them across ALL timeframes."""
+    sym_u = symbol.upper()
+    if asset_filter != "ALL" and sym_u != asset_filter.upper():
+        return {"symbol": sym_u, "count": 0, "stats": None, "positions": []}
+
+    raw_trades: list[dict[str, Any]] = []
+    if mode == "mtf":
+        key = (htf, ltf, sig, trig, exit_mode)
+        if key not in _MTF_EQ_CACHE:
+            from trade_analysis.mtf_sweep import compute_mtf_trades_payload
+
+            try:
+                _MTF_EQ_CACHE[key] = compute_mtf_trades_payload(htf, ltf, sig, trig, exit_mode)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            if len(_MTF_EQ_CACHE) > 16:
+                _MTF_EQ_CACHE.pop(next(iter(_MTF_EQ_CACHE)))
+        payload = _MTF_EQ_CACHE[key]
+        for tr in payload.get("trades", []):
+            if tr["s"].upper() != sym_u:
+                continue
+            if market_filter != "ALL" and tr.get("m", "crypto") != market_filter:
+                continue
+            ex = tr.get("e", {}).get(exit_mode)
+            if ex:
+                raw_trades.append({
+                    "t": int(tr["t"]), "exT": int(ex[1]), "ep": float(tr["ep"]), "exP": float(ex[2]),
+                    "r": float(ex[0]), "isLong": tr["d"] == 1, "tf": f"{htf}→{ltf}", "kind": f"{sig}→{trig}",
+                })
+    else:
+        tf_list = [t.strip() for t in tfs.split(",") if t.strip() in ("15m", "1h", "4h", "1d", "1w")]
+        if not tf_list:
+            tf_list = ["4h"]
+        for tf in tf_list:
+            p = equity_report_path(tf)
+            if not p.exists():
+                continue
+            d = json.loads(p.read_text(encoding="utf-8"))
+            for tr in d.get("trades", []):
+                if tr["s"].upper() != sym_u:
+                    continue
+                if market_filter != "ALL" and tr.get("m", "crypto") != market_filter:
+                    continue
+                if setup == "combined":
+                    if tr["k"] not in ("kumobo_base", "proj_tips", "bermuda"):
+                        continue
+                elif tr["k"] != setup:
+                    continue
+                ex = tr.get("e", {}).get(exit_mode)
+                if ex:
+                    raw_trades.append({
+                        "t": int(tr["t"]), "exT": int(ex[1]), "ep": float(tr["ep"]), "exP": float(ex[2]),
+                        "r": float(ex[0]), "isLong": tr["d"] == 1, "tf": tf, "kind": tr["k"],
+                    })
+
+    # Enforce exact same non-overlapping rule as Equity tab
+    raw_trades.sort(key=lambda x: x["t"])
+    last_ex: dict[str, int] = {}
+    kept: list[dict[str, Any]] = []
+    for tr in raw_trades:
+        k = sym_u if (overlap == "per_symbol" or mode == "mtf") else f"{sym_u}|{tr['tf']}"
+        if tr["t"] <= last_ex.get(k, -1):
+            continue
+        last_ex[k] = tr["exT"]
+        kept.append(tr)
+
+    positions: list[dict[str, Any]] = []
+    wins = 0
+    r_sum = 0.0
+    best_r = -999.0
+    for tr in kept:
+        ep = tr["ep"]
+        ex_p = tr["exP"]
+        r_net = tr["r"]
+        is_l = tr["isLong"]
+        if r_net > 0:
+            wins += 1
+        r_sum += r_net
+        if r_net > best_r:
+            best_r = r_net
+        # Reconstruct approximate initial SL price for visual risk box sizing
+        move = abs(ex_p - ep)
+        if abs(r_net) >= 0.15 and move > 0:
+            risk_est = min(ep * 0.18, max(ep * 0.001, move / abs(r_net)))
+        else:
+            risk_est = ep * 0.015
+        sl_p = (ep - risk_est) if is_l else (ep + risk_est)
+        positions.append({
+            "entryTime": tr["t"],
+            "exitTime": tr["exT"],
+            "entryPrice": ep,
+            "exitPrice": ex_p,
+            "initSlPrice": sl_p,
+            "tpPrice": None,
+            "isLong": is_l,
+            "rGross": round(r_net, 3),
+            "rNet": round(r_net, 3),
+            "tfLabel": tr["tf"],
+            "kind": tr["kind"],
+            "trail": None,
+        })
+
+    n = len(positions)
+    stats = {
+        "closed": n,
+        "winRate": round(100.0 * wins / n, 1) if n else 0.0,
+        "avgRGross": round(r_sum / n, 3) if n else 0.0,
+        "bestR": round(best_r, 2) if n else 0.0,
+        "totalR": round(r_sum, 1) if n else 0.0,
+    } if n else None
+    return {"symbol": sym_u, "mode": mode, "count": n, "stats": stats, "positions": positions}
