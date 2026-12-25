@@ -253,3 +253,30 @@ def get_mtf_sweep_report() -> dict[str, Any]:
     if not path.exists():
         raise HTTPException(status_code=404, detail="MTF sweep report not found. Run trade_analysis.mtf_sweep.")
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+_MTF_EQ_CACHE: dict[tuple[str, str, str, str, str], dict[str, Any]] = {}
+
+
+@router.get("/mtf-equity")
+def get_mtf_equity(
+    htf: str = Query("4h"),
+    ltf: str = Query("1h"),
+    sig: str = Query("kumobo_base"),
+    trig: str = Query("all5"),
+    exit_mode: str = Query("kumo_cloud"),
+) -> dict[str, Any]:
+    """Return exact trade-by-trade equity curve payload for a single HTF->LTF strategy (cached in memory)."""
+    key = (htf, ltf, sig, trig, exit_mode)
+    if key in _MTF_EQ_CACHE:
+        return _MTF_EQ_CACHE[key]
+    from trade_analysis.mtf_sweep import compute_mtf_trades_payload
+
+    try:
+        payload = compute_mtf_trades_payload(htf, ltf, sig, trig, exit_mode)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if len(_MTF_EQ_CACHE) >= 16:
+        _MTF_EQ_CACHE.pop(next(iter(_MTF_EQ_CACHE)))
+    _MTF_EQ_CACHE[key] = payload
+    return payload

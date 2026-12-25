@@ -58,27 +58,32 @@
   const EXIT_LABEL = Object.fromEntries(EXIT_LIST);
 
   // Shared account & overlap settings
-  let activeTab = "equity"; // "equity" | "compare" | "mtf"
+  let activeTab = "equity"; // "equity" | "compare"
+  let eqMode = "portfolio"; // "portfolio" | "mtf"
   let eqStartBal = 1000;
   let eqRiskPct = 1; // 0.5 | 1 | 2
   let eqScale = "comp"; // "comp" | "fix" | "r"
   let ddMode = "abs"; // "abs" (vs Start $) | "rel" (Peak-to-Trough)
   let overlapMode = "per_symbol"; // "per_symbol" (1/Pair) | "per_tf" (Per TF)
 
-  // Equity tab state (multi-select native TFs!)
+  // Equity tab state (Portfolio OR HTF->LTF mode!)
   let eqMarket = "ALL";
   let eqCoin = "ALL";
   let eqSetup = "kumobo_base";
   let eqExit = "kumo_trail";
-  let eqTfs = new Set(["4h", "1w"]); // #1 ALL-TIME 1/Pair winner (R/DD 44.1)!
+  let eqTfs = new Set(["4h", "1w"]); // #1 ALL-TIME 1/Pair winner (Fl R/DD 40.5)!
+  let eqMtfPair = "4h->1h";
+  let eqMtfSig = "kumobo_base";
+  let eqMtfTrig = "all5";
+  let eqMtfExit = "kumo_cloud";
   let eqYear = "ALL";
   let eqMonth = "ALL";
 
-  // Compare tab state
+  // Compare tab state (All 31 Combos | Single TF | HTF -> LTF)
   let cmpMarket = "ALL";
   let cmpCoin = "ALL";
   let cmpTfScope = "ALL"; // "ALL" | "15m" | "1h" | "4h" | "1d" | "1w"
-  let cmpCombos = "all31"; // "all31" | "single"
+  let cmpCombos = "all31"; // "all31" | "single" | "mtf"
   let cmpLimit = 10; // 10 | 25 | 0 (All)
   let cmpFromYear = "ALL";
   let cmpToYear = "ALL";
@@ -90,8 +95,9 @@
   let cmpCacheKey = "";
   let cmpRowsCache = [];
 
-  // MTF (HTF -> LTF) tab state
+  // Shared MTF sweep & equity caches
   let mtfCache = null;
+  const mtfEqCache = {}; // "htf|ltf|sig|trig|exit" -> payload
   let mtfLoading = false;
   let mtfError = null;
   let mtfPair = "ALL";
@@ -102,6 +108,83 @@
   let mtfAll4Green = false;
   let mtfSortKey = "flRDd";
   let mtfSortDir = "desc";
+
+  // Column header tooltips (hover on PC, tap ⓘ on mobile)
+  const COL_TIPS = {
+    Year: "سال میلادی (بر اساس زمان ورود UTC) — برای زوم روی نمودار، روی ردیف بزنید.",
+    Month: "ماه میلادی در سال انتخاب‌شده — برای زوم روی نمودار، روی ردیف بزنید.",
+    Trades: "تعداد کل معاملات غیرهمپوشان بازشده در این بازه.",
+    "Win%": "درصد معاملاتی که با سود خالص (بعد از کارمزد) بسته شده‌اند.",
+    "Avg / Mo": "میانگین بازده ماهانه در کل ماه‌های فعال.",
+    "PnL / Return": "سود یا زیان خالص این ماه.",
+    Total: "نتیجه نهایی (موجودی یا مجموع R) تا پایان این دوره.",
+    "Abs DD": "دراداون مطلق: بیشترین افت زیر سرمایه اولیه (Start $).",
+    "Max DD": "دراداون نسبی: بیشترین افت از سقف سودآور تا کف بعدی.",
+    setupLabel: "نام استراتژی / الگوی ورود ایچیموکو.",
+    tfLabel: "ترکیب تایم‌فریم‌های بومی که همزمان ترید زده‌اند.",
+    exitLabel: "روش خروج و تریلینگ استاپ.",
+    n: "تعداد کل معاملات غیرهمپوشان.",
+    wr: "Win Rate: درصد معاملات برنده پس از کسر کارمزد.",
+    avgR: "میانگین سود/ضرر هر معامله بر حسب ریسک (R).",
+    pf: "Profit Factor: مجموع سودها تقسیم بر مجموع ضررها (بالای ۱.۵ خوب است).",
+    totalR: "مجموع کل R به‌دست‌آمده در این بازه.",
+    finalUsd: "موجودی نهایی اکانت با سرمایه اولیه و ریسک انتخاب‌شده.",
+    maxDdSort: "دراداون شناور (Floating DD): با در نظر گرفتن افت همزمان معاملات باز.",
+    rDd: "نسبت مجموع سود به دراداون شناور (هرچه بالاتر، پایدارتر).",
+    maxOpen: "حداکثر تعداد پوزیشن‌های باز همزمان در کل ۲۴ دارایی.",
+    posA: "تعداد دارایی‌هایی که برآیند کل آن‌ها مثبت بوده است (مثلاً 19/24).",
+    oosAvgR: "میانگین R در دیتای خارج از نمونه ۲۰۲۴ تا ۲۰۲۶ (سنجش مقاومت در برابر Overfit).",
+    pair: "جفت تایم‌فریم واقعی: سیگنال از تایم بالا (HTF بسته شده) → ورود روی تایم پایین (LTF).",
+    sig: "سیگنال/الگوی فعال‌ساز روی تایم‌فریم بالا (HTF).",
+    trig: "تریگر دقیق ورود (در اپن کندل بعد) روی تایم‌فریم پایین (LTF).",
+    exit: "محل استاپ اولیه و تریلینگ روی تایم‌فریم پایین (LTF).",
+    totR: "مجموع کل R به‌دست‌آمده.",
+    flDdR: "بیشترین افت شناور از سقف سودآور (Mark-to-Market روی معاملات باز).",
+    flAbsDdR: "بیشترین افت شناور زیر نقطه شروع (0R / سرمایه اولیه).",
+    flRDd: "نسبت سود کل به دراداون شناور (بالاتر = کیفیت بهتر).",
+    mk_crypto: "میانگین R در بازار کریپتو (۷ ارز، کارمزد 0.08%).",
+    mk_forex: "میانگین R در بازار فارکس (۷ جفت، کارمزد 0.01%).",
+    mk_commodity: "میانگین R در بازار کالا/فلزات/انرژی (۵ نماد، کارمزد 0.02%).",
+    mk_index: "میانگین R در بازار شاخص‌های سهام (۵ شاخص، کارمزد 0.02%).",
+  };
+  const MTF_PAIRS_ALL = ["1w->1d", "1w->4h", "1w->1h", "1w->15m", "1d->4h", "1d->1h", "1d->15m", "4h->1h", "4h->15m", "1h->15m"];
+  const MTF_SIGS_ALL = ["kumobo_base", "futsqueeze", "futtwist", "dbl_ichi", "all5_align", "double_pinch", "bermuda", "proj_tips", "flats"];
+  const MTF_TRIGS_ALL = ["kumobo", "tk_cross", "kijun_rec", "dbl_ichi", "all5"];
+  const MTF_EXITS_ALL = ["kumo_cloud", "kumo_15"];
+  const mtfEqKey = () => `${eqMtfPair}|${eqMtfSig}|${eqMtfTrig}|${eqMtfExit}`;
+
+  function thWithTip(label, tipKey, extraAttrs = "", cls = "", align = "") {
+    const tip = COL_TIPS[tipKey] || COL_TIPS[label] || "";
+    const style = align ? ` style="text-align:${align}"` : "";
+    const info = tip ? `<button type="button" class="th-info-btn" data-th-tip-key="${tipKey}" data-th-tip-lbl="${label}" aria-label="Info: ${label}">i</button>` : "";
+    return `<th class="${cls}"${extraAttrs}${style} data-th-hover-key="${tip ? tipKey : ""}" data-th-hover-lbl="${label}">${label}${info}</th>`;
+  }
+
+  let _tipEl = null;
+  function _hideColTip() {
+    if (_tipEl) _tipEl.classList.add("hidden");
+  }
+  function _showColTip(anchorEl, lbl, tipKey) {
+    const txt = COL_TIPS[tipKey] || COL_TIPS[lbl];
+    if (!txt || !anchorEl) return;
+    if (!_tipEl) {
+      _tipEl = document.createElement("div");
+      _tipEl.id = "colTipPop";
+      _tipEl.className = "col-tip-pop hidden";
+      document.body.appendChild(_tipEl);
+      document.addEventListener("click", (ev) => {
+        if (!ev.target.closest || !ev.target.closest("[data-th-tip-key]")) _hideColTip();
+      });
+    }
+    _tipEl.innerHTML = `<strong>${lbl}</strong>${txt}`;
+    _tipEl.classList.remove("hidden");
+    const r = anchorEl.getBoundingClientRect();
+    const tw = Math.min(260, window.innerWidth - 20);
+    const left = Math.max(10, Math.min(window.innerWidth - tw - 10, r.left + r.width / 2 - tw / 2));
+    const top = r.bottom + 8 + 70 > window.innerHeight ? Math.max(10, r.top - 74) : r.bottom + 6;
+    _tipEl.style.left = `${left}px`;
+    _tipEl.style.top = `${top}px`;
+  }
 
   // Shared cached datasets
   const eqCache = {}; // tf -> payload
@@ -137,7 +220,7 @@
   }
 
   function getKnownAssets() {
-    const anyPayload = Object.values(eqCache)[0];
+    const anyPayload = Object.values(eqCache)[0] || Object.values(mtfEqCache)[0];
     if (!anyPayload) return { assets: [], assetMarkets: {} };
     return { assets: anyPayload.assets || [], assetMarkets: anyPayload.assetMarkets || {} };
   }
@@ -156,7 +239,6 @@
           <div class="rs-tabs" role="tablist">
             <button type="button" class="rs-tab ${activeTab === "equity" ? "active" : ""}" data-rtab="equity">Equity</button>
             <button type="button" class="rs-tab ${activeTab === "compare" ? "active" : ""}" data-rtab="compare">Compare</button>
-            <button type="button" class="rs-tab ${activeTab === "mtf" ? "active" : ""}" data-rtab="mtf">MTF (HTF→LTF)</button>
           </div>
           <button type="button" class="rs-icon-btn" id="pStatsRefreshBtn" title="Reload">↻</button>
           <button type="button" class="rs-icon-btn" id="rsCloseBtn" title="Back to chart (Esc)">✕</button>
@@ -285,6 +367,24 @@
   }
 
   function _collectEquityTrades() {
+    if (eqMode === "mtf") {
+      const payload = mtfEqCache[mtfEqKey()];
+      if (!payload || !payload.trades) return [];
+      const out = [];
+      for (let i = 0; i < payload.trades.length; i++) {
+        const t = payload.trades[i];
+        if (eqMarket !== "ALL" && (t.m || "crypto") !== eqMarket) continue;
+        if (eqCoin !== "ALL" && t.s !== eqCoin) continue;
+        const ex = t.e[eqMtfExit];
+        if (!ex) continue;
+        out.push({
+          sym: t.s, tf: t.tf, kind: t.k, t: t.t, exT: ex[1], ep: t.ep, exP: ex[2],
+          isLong: t.d === 1, r: Number(ex[0]),
+          maeR: ex.length > 3 ? Number(ex[3]) : Math.min(0, Number(ex[0])),
+        });
+      }
+      return _dedupeByMode(out, true);
+    }
     const merged = [];
     for (const tf of NATIVE_TFS) {
       if (!eqTfs.has(tf)) continue;
@@ -565,7 +665,7 @@
     const stats = computeSeries();
     const visAssets = eqMarket === "ALL" ? allAssets : allAssets.filter((s) => (assetMarkets[s] || "crypto") === eqMarket);
     if (eqCoin !== "ALL" && !visAssets.includes(eqCoin)) eqCoin = "ALL";
-    const anyPayload = Object.values(eqCache)[0] || {};
+    const anyPayload = (eqMode === "mtf" ? mtfEqCache[mtfEqKey()] : null) || Object.values(eqCache)[0] || {};
     const tfLbl = eqTfLabel();
 
     const mktBtns = [
@@ -640,7 +740,7 @@
         </div>
         <div class="rs-table-scroll">
           <table class="rs-table rs-clickable">
-            <thead><tr><th>Month</th><th>Trades</th><th>Win%</th><th>PnL / Return</th><th>${ddMode === "abs" ? "Abs DD" : "Max DD"}</th></tr></thead>
+            <thead><tr>${thWithTip("Month", "Month")}${thWithTip("Trades", "Trades")}${thWithTip("Win%", "Win%")}${thWithTip("PnL / Return", "PnL / Return")}${thWithTip(ddMode === "abs" ? "Abs DD" : "Max DD", ddMode === "abs" ? "Abs DD" : "Max DD")}</tr></thead>
             <tbody>
               ${stats.monthlyRows.map((m) => {
                 let rv, dv, isPos;
@@ -712,6 +812,13 @@
 
       <div class="rs-panel eq-controls-panel">
         <div class="eq-ctrl-row">
+          <span class="eq-ctrl-lbl">Mode</span>
+          <div class="rs-sym-group">
+            <button type="button" class="rs-chip ${eqMode === "portfolio" ? "active" : ""}" data-eq-mode="portfolio">Portfolio (TFs)</button>
+            <button type="button" class="rs-chip ${eqMode === "mtf" ? "active" : ""}" data-eq-mode="mtf">HTF → LTF</button>
+          </div>
+        </div>
+        <div class="eq-ctrl-row">
           <span class="eq-ctrl-lbl">Market</span>
           <div class="rs-sym-group eq-scroll-group">${mktBtns}</div>
         </div>
@@ -719,6 +826,21 @@
           <span class="eq-ctrl-lbl">Asset</span>
           <div class="rs-sym-group eq-scroll-group">${coinBtns}</div>
         </div>
+        ${eqMode === "mtf" ? `
+        <div class="eq-ctrl-row eq-ctrl-row-wrap">
+          <span class="eq-ctrl-lbl">MTF</span>
+          <select id="eqMtfPairSel" class="eq-select" aria-label="HTF->LTF Pair">${MTF_PAIRS_ALL.map((p) => `<option value="${p}"${eqMtfPair === p ? " selected" : ""}>${p.replace("->", "→")}</option>`).join("")}</select>
+          <select id="eqMtfSigSel" class="eq-select" aria-label="HTF Signal">${MTF_SIGS_ALL.map((s) => `<option value="${s}"${eqMtfSig === s ? " selected" : ""}>HTF: ${MTF_SIG_LBL[s] || s}</option>`).join("")}</select>
+          <select id="eqMtfTrigSel" class="eq-select" aria-label="LTF Trigger">${MTF_TRIGS_ALL.map((t) => `<option value="${t}"${eqMtfTrig === t ? " selected" : ""}>LTF: ${MTF_TRIG_LBL[t] || t}</option>`).join("")}</select>
+          <select id="eqMtfExitSel" class="eq-select" aria-label="SL/Exit">${MTF_EXITS_ALL.map((x) => `<option value="${x}"${eqMtfExit === x ? " selected" : ""}>${MTF_EXIT_LBL[x] || x}</option>`).join("")}</select>
+        </div>
+        <div class="eq-ctrl-row eq-ctrl-row-wrap">
+          ${accountControlsHtml()}
+          <span class="eq-ctrl-lbl eq-spacer">Period</span>
+          <select id="eqYearSel" class="eq-select" aria-label="Year">${yearOpts}</select>
+          <select id="eqMonthSel" class="eq-select" aria-label="Month">${monthOpts}</select>
+          ${(eqYear !== "ALL" || eqMonth !== "ALL") ? `<button type="button" class="eq-reset-btn" id="eqPeriodReset">Reset</button>` : ""}
+        </div>` : `
         <div class="eq-ctrl-row">
           <span class="eq-ctrl-lbl">Setup</span>
           <div class="rs-sym-group eq-scroll-group">${setupBtns}</div>
@@ -734,7 +856,7 @@
           <select id="eqYearSel" class="eq-select" aria-label="Year">${yearOpts}</select>
           <select id="eqMonthSel" class="eq-select" aria-label="Month">${monthOpts}</select>
           ${(eqYear !== "ALL" || eqMonth !== "ALL") ? `<button type="button" class="eq-reset-btn" id="eqPeriodReset">Reset</button>` : ""}
-        </div>
+        </div>`}
       </div>
 
       <div class="rs-kpi-grid">
@@ -761,7 +883,7 @@
         <div class="rs-kpi">
           <div class="rs-kpi-k">Positions Opened</div>
           <div class="rs-kpi-v">${stats.n.toLocaleString()}</div>
-          <div class="rs-kpi-s">${tfLbl} (${overlapMode === "per_symbol" ? "1/Pair" : "Per TF"}) · ${(stats.n / Math.max(1, stats.totalMonths)).toFixed(1)}/mo</div>
+          <div class="rs-kpi-s">${eqMode === "mtf" ? `${eqMtfPair.replace("->", "→")} · ${MTF_SIG_LBL[eqMtfSig] || eqMtfSig}→${MTF_TRIG_LBL[eqMtfTrig] || eqMtfTrig}` : `${tfLbl} (${overlapMode === "per_symbol" ? "1/Pair" : "Per TF"})`} · ${(stats.n / Math.max(1, stats.totalMonths)).toFixed(1)}/mo</div>
         </div>
       </div>
 
@@ -776,7 +898,7 @@
         </div>
         <div class="rs-table-scroll">
           <table class="rs-table rs-clickable">
-            <thead><tr><th>Year</th><th>Trades</th><th>Win%</th><th>Avg / Mo</th><th>Total</th><th>${ddMode === "abs" ? "Abs DD" : "Max DD"}</th></tr></thead>
+            <thead><tr>${thWithTip("Year", "Year")}${thWithTip("Trades", "Trades")}${thWithTip("Win%", "Win%")}${thWithTip("Avg / Mo", "Avg / Mo")}${thWithTip("Total", "Total")}${thWithTip(ddMode === "abs" ? "Abs DD" : "Max DD", ddMode === "abs" ? "Abs DD" : "Max DD")}</tr></thead>
             <tbody>${yearlyHtml || `<tr><td colspan="6" class="rs-muted" style="text-align:center">No trades match this filter.</td></tr>`}</tbody>
           </table>
         </div>
@@ -1055,6 +1177,7 @@
     const comboBtns = [
       ["all31", "All 31 Combos"],
       ["single", "Single TF"],
+      ["mtf", "HTF → LTF"],
     ].map(([k, lbl]) => `<button type="button" class="rs-chip ${cmpCombos === k ? "active" : ""}" data-cmp-combos="${k}">${lbl}</button>`).join("");
     const showBtns = [[10, "Top 10"], [25, "Top 25"], [0, "All"]]
       .map(([k, lbl]) => `<button type="button" class="rs-chip ${cmpLimit === k ? "active" : ""}" data-cmp-lim="${k}">${lbl}</button>`).join("");
@@ -1158,7 +1281,9 @@
     const thHtml = cols.map(([key, lbl, align]) => {
       const isAct = cmpSortKey === key;
       const arrow = isAct ? (cmpSortDir === "desc" ? " ▼" : " ▲") : "";
-      return `<th class="cmp-th${isAct ? " active" : ""}" data-cmp-sort="${key}" style="text-align:${align}">${lbl}${arrow}</th>`;
+      const tip = COL_TIPS[key] || "";
+      const info = tip ? `<button type="button" class="th-info-btn" data-th-tip-key="${key}" data-th-tip-lbl="${lbl}" aria-label="Info: ${lbl}">i</button>` : "";
+      return `<th class="cmp-th${isAct ? " active" : ""}" data-cmp-sort="${key}" data-th-hover-key="${key}" data-th-hover-lbl="${lbl}" style="text-align:${align}">${lbl}${arrow}${info}</th>`;
     }).join("");
 
     const bodyHtml = shown.map((r, idx) => {
@@ -1349,7 +1474,9 @@
     const thHtml = cols.map(([key, lbl, align]) => {
       const act = mtfSortKey === key;
       const arr = act ? (mtfSortDir === "desc" ? " ▼" : " ▲") : "";
-      return `<th class="cmp-th${act ? " active" : ""}" data-mtf-sort="${key}" style="text-align:${align}">${lbl}${arr}</th>`;
+      const tip = COL_TIPS[key] || "";
+      const info = tip ? `<button type="button" class="th-info-btn" data-th-tip-key="${key}" data-th-tip-lbl="${lbl}" aria-label="Info: ${lbl}">i</button>` : "";
+      return `<th class="cmp-th${act ? " active" : ""}" data-mtf-sort="${key}" data-th-hover-key="${key}" data-th-hover-lbl="${lbl}" style="text-align:${align}">${lbl}${arr}${info}</th>`;
     }).join("");
 
     const mCell = (v) => {
@@ -1363,7 +1490,7 @@
       const mk = r.mkts || {};
       const flRDdVal = r.flRDd != null ? r.flRDd : r.rDd;
       return `
-        <tr>
+        <tr class="eq-year-row" data-mtf-open="${r.pair}|${r.sig}|${r.trig}|${r.exit}" title="Open this HTF→LTF strategy in Equity Curve">
           <td class="cmp-td-left">${rankBadge}<span class="cmp-tf-pill">${r.pair.replace("->", "→")}</span></td>
           <td class="cmp-td-left"><strong>${MTF_SIG_LBL[r.sig] || r.sig}</strong></td>
           <td class="cmp-td-left">${MTF_TRIG_LBL[r.trig] || r.trig}</td>
@@ -1387,6 +1514,14 @@
     container.innerHTML = `
       ${headerHtml()}
       <div class="rs-panel eq-controls-panel">
+        <div class="eq-ctrl-row">
+          <span class="eq-ctrl-lbl">Space</span>
+          <div class="rs-sym-group">
+            <button type="button" class="rs-chip" data-cmp-combos="all31">All 31 Combos</button>
+            <button type="button" class="rs-chip" data-cmp-combos="single">Single TF</button>
+            <button type="button" class="rs-chip active" data-cmp-combos="mtf">HTF → LTF</button>
+          </div>
+        </div>
         <div class="eq-ctrl-row">
           <span class="eq-ctrl-lbl">Pair</span>
           <div class="rs-sym-group eq-scroll-group">${pairBtns}</div>
@@ -1428,11 +1563,11 @@
 
       <div class="rs-panel">
         <div class="eq-panel-hdr">
-          <div class="rs-panel-title">True MTF Sweep (HTF Closed Signal → LTF Entry)</div>
-          <span class="eq-panel-hint">Mark-to-Market Floating DD · Click header to sort</span>
+          <div class="rs-panel-title">True MTF Leaderboard (HTF Signal → LTF Entry)</div>
+          <span class="eq-panel-hint">Click header to sort · Hover / ⓘ for info · Tap row → Equity curve</span>
         </div>
         <div class="rs-table-scroll">
-          <table class="rs-table cmp-table">
+          <table class="rs-table rs-clickable cmp-table">
             <thead><tr>${thHtml}</tr></thead>
             <tbody>${bodyHtml || `<tr><td colspan="19" class="rs-muted" style="text-align:center">No MTF strategies match these filters.</td></tr>`}</tbody>
           </table>
@@ -1445,9 +1580,12 @@
   }
 
   function renderActive(container) {
-    if (activeTab === "compare") renderCompare(container);
-    else if (activeTab === "mtf") renderMtf(container);
-    else renderEquity(container);
+    if (activeTab === "compare") {
+      if (cmpCombos === "mtf") renderMtf(container);
+      else renderCompare(container);
+    } else {
+      renderEquity(container);
+    }
   }
 
   function bindEvents(container) {
@@ -1455,6 +1593,55 @@
       btn.addEventListener("click", () => {
         activeTab = btn.getAttribute("data-rtab");
         App.renderStats(container, false);
+      });
+    });
+
+    // Column header tooltips: hover on desktop + tap ⓘ on mobile
+    container.querySelectorAll("[data-th-tip-key]").forEach((btn) => {
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        _showColTip(btn, btn.getAttribute("data-th-tip-lbl"), btn.getAttribute("data-th-tip-key"));
+      });
+    });
+    container.querySelectorAll("[data-th-hover-key]").forEach((th) => {
+      const k = th.getAttribute("data-th-hover-key");
+      if (!k) return;
+      th.addEventListener("mouseenter", () => _showColTip(th, th.getAttribute("data-th-hover-lbl"), k));
+      th.addEventListener("mouseleave", _hideColTip);
+    });
+
+    // Equity mode switch (Portfolio vs HTF -> LTF)
+    container.querySelectorAll("[data-eq-mode]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        eqMode = btn.getAttribute("data-eq-mode");
+        eqYear = "ALL"; eqMonth = "ALL";
+        await App.renderStats(container, false);
+      });
+    });
+    const mPairS = container.querySelector("#eqMtfPairSel");
+    if (mPairS) mPairS.addEventListener("change", async () => { eqMtfPair = mPairS.value; await ensureMtfEquity(container, false); });
+    const mSigS = container.querySelector("#eqMtfSigSel");
+    if (mSigS) mSigS.addEventListener("change", async () => { eqMtfSig = mSigS.value; await ensureMtfEquity(container, false); });
+    const mTrigS = container.querySelector("#eqMtfTrigSel");
+    if (mTrigS) mTrigS.addEventListener("change", async () => { eqMtfTrig = mTrigS.value; await ensureMtfEquity(container, false); });
+    const mExitS = container.querySelector("#eqMtfExitSel");
+    if (mExitS) mExitS.addEventListener("change", async () => { eqMtfExit = mExitS.value; await ensureMtfEquity(container, false); });
+
+    // Open MTF strategy row straight into Equity curve!
+    container.querySelectorAll("[data-mtf-open]").forEach((tr) => {
+      tr.addEventListener("click", async () => {
+        const [pair, sig, trig, exit] = tr.getAttribute("data-mtf-open").split("|");
+        eqMode = "mtf";
+        eqMtfPair = pair;
+        eqMtfSig = sig;
+        eqMtfTrig = trig;
+        eqMtfExit = exit;
+        eqMarket = "ALL";
+        eqCoin = "ALL";
+        eqYear = "ALL";
+        eqMonth = "ALL";
+        activeTab = "equity";
+        await ensureMtfEquity(container, false);
       });
     });
 
@@ -1624,6 +1811,7 @@
       tr.addEventListener("click", async () => {
         const [setup, tfStr, exit] = tr.getAttribute("data-cmp-open").split("|");
         const tfs = tfStr.split("+").filter((t) => NATIVE_TFS.includes(t));
+        eqMode = "portfolio";
         eqMarket = cmpMarket;
         eqCoin = cmpCoin;
         eqSetup = setup;
@@ -1694,7 +1882,32 @@
     }
   }
 
+  async function ensureMtfEquity(container, force = false) {
+    const key = mtfEqKey();
+    if (!force && mtfEqCache[key]) {
+      eqLoadingMsg = ""; eqError = null;
+      renderEquity(container);
+      return;
+    }
+    const [htf, ltf] = eqMtfPair.split("->");
+    eqError = null;
+    eqLoadingMsg = `Simulating ${htf}→${ltf} (${MTF_SIG_LBL[eqMtfSig] || eqMtfSig} → ${MTF_TRIG_LBL[eqMtfTrig] || eqMtfTrig}) across 24 assets…`;
+    renderEquity(container);
+    try {
+      mtfEqCache[key] = await App.api.getMtfEquity({ htf, ltf, sig: eqMtfSig, trig: eqMtfTrig, exitMode: eqMtfExit });
+    } catch (err) {
+      eqError = err.message || "Failed to compute MTF equity curve";
+    } finally {
+      eqLoadingMsg = "";
+      renderEquity(container);
+    }
+  }
+
   async function ensureCompareData(container, force = false) {
+    if (cmpCombos === "mtf") {
+      await ensureMtfData(container, force);
+      return;
+    }
     const wantPrecomp = (
       cmpCombos === "all31" &&
       cmpMarket === "ALL" &&
@@ -1750,8 +1963,8 @@
       await ensureCompareData(container, force);
       return;
     }
-    if (activeTab === "mtf") {
-      await ensureMtfData(container, force);
+    if (eqMode === "mtf") {
+      await ensureMtfEquity(container, force);
       return;
     }
     await ensureEquityTfs(container, Array.from(eqTfs), force);

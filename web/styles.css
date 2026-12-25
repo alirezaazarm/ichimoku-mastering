@@ -1577,6 +1577,53 @@ html, body {
 .cmp-table tbody tr td { white-space: nowrap; }
 .cmp-yr-sel { flex-shrink: 0; }
 .cmp-yr-dash { flex-shrink: 0; font-family: var(--font-mono); font-size: 11px; }
+.th-info-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: 3px;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: var(--text-lo);
+  font-size: 8.5px;
+  font-weight: 700;
+  line-height: 1;
+  vertical-align: middle;
+  cursor: pointer;
+  background: transparent;
+  padding: 0;
+}
+.th-info-btn:hover,
+.th-info-btn:focus-visible {
+  color: var(--accent);
+  border-color: var(--accent);
+  outline: none;
+}
+.col-tip-pop {
+  position: fixed;
+  z-index: 9999;
+  max-width: 260px;
+  padding: 8px 11px;
+  border-radius: 8px;
+  background: rgba(11, 14, 19, 0.97);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.65);
+  color: var(--text-hi);
+  font-family: "IBM Plex Sans", system-ui, sans-serif;
+  font-size: 12px;
+  line-height: 1.5;
+  direction: rtl;
+  text-align: right;
+  pointer-events: none;
+}
+.col-tip-pop strong {
+  color: var(--accent);
+  direction: ltr;
+  unicode-bidi: isolate;
+  margin-left: 5px;
+}
 .eq-reset-btn {
   background: var(--accent-soft);
   border: 1px solid var(--accent);

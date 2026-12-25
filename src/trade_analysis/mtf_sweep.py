@@ -649,5 +649,129 @@ def main() -> None:
     print(f"\n[mtf] Saved {out_path} ({out_path.stat().st_size/1024:.1f} KB), TOTAL {time.perf_counter()-t0:.1f}s")
 
 
+def compute_mtf_trades_payload(
+    htf: str,
+    ltf: str,
+    sig_name: str,
+    trig_name: str,
+    exit_mode: str = "kumo_cloud",
+) -> dict[str, Any]:
+    """Compute exact zero-leak trade-by-trade payload for ONE HTF->LTF strategy across all 24 assets.
+
+    Returned schema matches `equity_curves_{tf}.json` trades so Research -> Equity renders it seamlessly
+    with $1,000 simulator, Floating DD, Yearly/Monthly tables, Market/Asset filters, and SVG tooltips.
+    """
+    t0 = time.perf_counter()
+    if (htf, ltf) not in HTF_LTF_PAIRS:
+        raise ValueError(f"Unsupported HTF->LTF pair: {htf}->{ltf}")
+    if sig_name not in HTF_SIGNALS:
+        raise ValueError(f"Unsupported HTF signal: {sig_name}")
+    if trig_name not in LTF_TRIGGERS:
+        raise ValueError(f"Unsupported LTF trigger: {trig_name}")
+    if exit_mode not in EXIT_SL_MODES:
+        raise ValueError(f"Unsupported MTF exit mode: {exit_mode}")
+
+    con = duckdb.connect(":memory:")
+    con.execute("SET memory_limit = '256MB'")
+    assets = _discover_assets()
+    asset_markets: dict[str, str] = {sym: mkt for mkt, _, sym in assets}
+    htf_sec = TIMEFRAMES[htf][1]
+    win_sec = WINDOW_HTF_BARS * htf_sec
+
+    def _load(mkt: str, src: str, sym: str, tf: str) -> dict[str, Any] | None:
+        tf_dir, tf_sec = TIMEFRAMES[tf]
+        lim = MAX_BARS_MTF[tf]
+        pq = f"{DATA_DIR}/parquet/market={mkt}/source={src}/symbol={sym}/timeframe={tf_dir}/**/*.parquet"
+        try:
+            rows = con.execute(
+                f"SELECT epoch(ts)::BIGINT, open, high, low, close FROM ("
+                f"SELECT ts, open, high, low, close FROM read_parquet('{pq}') ORDER BY ts DESC LIMIT {lim}"
+                f") ORDER BY ts ASC"
+            ).fetchall()
+        except Exception:
+            return None
+        if len(rows) < 100:
+            return None
+        t_a = [int(r[0]) for r in rows]
+        o_a = [float(r[1]) for r in rows]
+        h_a = [float(r[2]) for r in rows]
+        l_a = [float(r[3]) for r in rows]
+        c_a = [float(r[4]) for r in rows]
+        return {"t": t_a, "o": o_a, "h": h_a, "l": l_a, "c": c_a, "ex": _compute_extras(t_a, h_a, l_a, c_a), "sec": tf_sec}
+
+    trades: list[dict[str, Any]] = []
+    for mkt, src, sym in assets:
+        hd = _load(mkt, src, sym, htf)
+        if not hd:
+            continue
+        htf_sigs = _extract_htf_signals(mkt, hd["t"], hd["o"], hd["h"], hd["l"], hd["c"], hd["sec"], hd["ex"]).get(sig_name, [])
+        if not htf_sigs:
+            continue
+        ld = _load(mkt, src, sym, ltf)
+        if not ld:
+            continue
+        s_ts = [x[0] for x in htf_sigs]
+        s_dir = [x[1] for x in htf_sigs]
+        t_a, o_a, h_a, l_a, c_a = ld["t"], ld["o"], ld["h"], ld["l"], ld["c"]
+        ex = ld["ex"]
+        ind, sa, sb, atr = ex["ind"], ex["sa"], ex["sb"], ex["atr"]
+        trigs = _extract_ltf_triggers(mkt, t_a, h_a, l_a, c_a, ex).get(trig_name, [])
+        fee = FEE_BY_MARKET.get(mkt, 0.02)
+
+        last_ex = -1
+        for bi, d in trigs:
+            ei = bi + 1
+            if ei >= len(t_a):
+                continue
+            ts_in = t_a[ei]
+            if ts_in <= last_ex:
+                continue
+            pos = bisect.bisect_right(s_ts, ts_in) - 1
+            if pos < 0 or ts_in - s_ts[pos] > win_sec or s_dir[pos] != d:
+                continue
+            a = atr[bi]
+            if not (math.isfinite(a) and a > 0):
+                continue
+            ep = o_a[ei]
+            is_l = d == 1
+            if exit_mode == "kumo_15":
+                sl = (ep - 1.5 * a) if is_l else (ep + 1.5 * a)
+            else:
+                if not (math.isfinite(sa[bi]) and math.isfinite(sb[bi])):
+                    continue
+                lo_k, hi_k = min(sa[bi], sb[bi]), max(sa[bi], sb[bi])
+                sl = (lo_k - 0.1 * a) if is_l else (hi_k + 0.1 * a)
+                rk = abs(ep - sl)
+                if (is_l and sl >= ep) or ((not is_l) and sl <= ep) or not (0.3 * a <= rk <= 6.0 * a):
+                    continue
+            sim = simulate_position(
+                t_a, h_a, l_a, c_a, ind, ei, ep, is_l, sl,
+                "kumo_trail", max_hold_bars=180, fee_pct_rt=fee, immediate_trail=(exit_mode == "kumo_cloud"),
+            )
+            if not sim:
+                continue
+            ex_t = int(sim["exitTime"])
+            last_ex = ex_t
+            trades.append({
+                "m": mkt, "s": sym, "tf": f"{htf}->{ltf}", "k": f"{sig_name}->{trig_name}",
+                "t": int(ts_in), "d": 1 if is_l else -1, "ep": round(float(ep), 5),
+                "e": {
+                    exit_mode: [round(float(sim["rNet"]), 3), ex_t, round(float(sim["exitPrice"]), 5), round(float(sim["maeR"]), 3)]
+                },
+            })
+
+    con.close()
+    trades.sort(key=lambda x: x["t"])
+    return {
+        "generatedAt": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+        "computeSec": round(time.perf_counter() - t0, 2),
+        "htf": htf, "ltf": ltf, "sig": sig_name, "trig": trig_name, "exit": exit_mode,
+        "assets": [s for _, _, s in assets],
+        "assetMarkets": asset_markets,
+        "feeNote": f"MTF {htf}->{ltf} · {sig_name} -> {trig_name} ({exit_mode}) · Market-realistic round-trip fees · Zero-leak HTF bar-close",
+        "trades": trades,
+    }
+
+
 if __name__ == "__main__":
     main()

@@ -55,6 +55,10 @@
     getEquity: (tf = "4h") => fetchJson(`/api/ichimoku/equity?tf=${encodeURIComponent(tf)}`),
     getTfCombos: () => fetchJson("/api/ichimoku/tf-combos"),
     getMtfSweep: () => fetchJson("/api/ichimoku/mtf-sweep"),
+    getMtfEquity: ({ htf, ltf, sig, trig, exitMode = "kumo_cloud" }) => {
+      const q = new URLSearchParams({ htf, ltf, sig, trig, exit_mode: exitMode });
+      return fetchJson(`/api/ichimoku/mtf-equity?${q}`);
+    },
     getPositions: ({ market, source, symbol, tf, exitMode = "kumo_trail", objFilter = "all", sniperOnly = true, minLen = 10, tolAtr = 0 }) => {
       const q = new URLSearchParams({
         market, source, symbol, tf,
