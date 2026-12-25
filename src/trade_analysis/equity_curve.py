@@ -170,9 +170,9 @@ def _extract_symbol_tf_trades(
         if not (pk and pj and pf):
             return None
         return {
-            "kumo_trail": [round(pk["rNet"], 3), int(pk["exitTime"]), round(pk["exitPrice"], 5)],
-            "kijun_trail": [round(pj["rNet"], 3), int(pj["exitTime"]), round(pj["exitPrice"], 5)],
-            "fixed_1_2": [round(pf["rNet"], 3), int(pf["exitTime"]), round(pf["exitPrice"], 5)],
+            "kumo_trail": [round(pk["rNet"], 3), int(pk["exitTime"]), round(pk["exitPrice"], 5), round(pk["maeR"], 3)],
+            "kijun_trail": [round(pj["rNet"], 3), int(pj["exitTime"]), round(pj["exitPrice"], 5), round(pj["maeR"], 3)],
+            "fixed_1_2": [round(pf["rNet"], 3), int(pf["exitTime"]), round(pf["exitPrice"], 5), round(pf["maeR"], 3)],
         }
 
     def _sanyaku(ref: int, is_long: bool) -> int:
@@ -527,7 +527,7 @@ def run_equity_builder(tfs: tuple[str, ...] = NATIVE_TFS) -> dict[str, Any]:
             "assetMarkets": asset_markets,
             "setups": ["dbl_ichi", "all5_align", "double_pinch", "kumobo_base", "kumobo_mid", "futsqueeze", "futtwist", "combined", "proj_tips", "bermuda", "flats"],
             "exits": ["kumo_trail", "kijun_trail", "fixed_1_2"],
-            "tfs": ["15m", "1h", "4h", "1d", "1w", "4h+1d"],
+            "tfs": ["15m", "1h", "4h", "1d", "1w"],
             "feeNote": "Market-realistic round-trip fees: crypto 0.08% · forex 0.01% · commodity/index 0.02% · non-overlapping per symbol/TF",
             "trades": tf_trades,
         }

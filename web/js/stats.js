@@ -58,7 +58,7 @@
   const EXIT_LABEL = Object.fromEntries(EXIT_LIST);
 
   // Shared account & overlap settings
-  let activeTab = "equity"; // "equity" | "compare"
+  let activeTab = "equity"; // "equity" | "compare" | "mtf"
   let eqStartBal = 1000;
   let eqRiskPct = 1; // 0.5 | 1 | 2
   let eqScale = "comp"; // "comp" | "fix" | "r"
@@ -89,6 +89,19 @@
   let cmpError = null;
   let cmpCacheKey = "";
   let cmpRowsCache = [];
+
+  // MTF (HTF -> LTF) tab state
+  let mtfCache = null;
+  let mtfLoading = false;
+  let mtfError = null;
+  let mtfPair = "ALL";
+  let mtfSig = "ALL";
+  let mtfTrig = "ALL";
+  let mtfMinN = 50;
+  let mtfLimit = 10;
+  let mtfAll4Green = false;
+  let mtfSortKey = "flRDd";
+  let mtfSortDir = "desc";
 
   // Shared cached datasets
   const eqCache = {}; // tf -> payload
@@ -143,6 +156,7 @@
           <div class="rs-tabs" role="tablist">
             <button type="button" class="rs-tab ${activeTab === "equity" ? "active" : ""}" data-rtab="equity">Equity</button>
             <button type="button" class="rs-tab ${activeTab === "compare" ? "active" : ""}" data-rtab="compare">Compare</button>
+            <button type="button" class="rs-tab ${activeTab === "mtf" ? "active" : ""}" data-rtab="mtf">MTF (HTF→LTF)</button>
           </div>
           <button type="button" class="rs-icon-btn" id="pStatsRefreshBtn" title="Reload">↻</button>
           <button type="button" class="rs-icon-btn" id="rsCloseBtn" title="Back to chart (Esc)">✕</button>
@@ -214,10 +228,39 @@
     const absDdFixUsd = Math.min(0, minEqFix - startBal);
     const absDdFixPct = (absDdFixUsd / startBal) * 100;
     const absDdR = Math.min(0, minCumR);
+    // Sweep-line conservative Open-Position Floating Equity DD using exact per-trade maeR!
+    const flEv = [];
+    for (let i = 0; i < trades.length; i++) {
+      const tr = trades[i];
+      const adv = Math.min(0, tr.maeR != null ? tr.maeR : Math.min(0, tr.r));
+      flEv.push([tr.t, 1, 0, adv, 1]);
+      flEv.push([tr.exT, 0, tr.r, -adv, -1]);
+    }
+    flEv.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    let flReal = 0, flUn = 0, flPeakR = 0, flMaxDdR = 0, flMinR = 0, curOpen = 0, maxOpen = 0;
+    for (let i = 0; i < flEv.length; i++) {
+      const ev = flEv[i];
+      flReal += ev[2];
+      flUn += ev[3];
+      curOpen += ev[4];
+      if (curOpen > maxOpen) maxOpen = curOpen;
+      const flEq = flReal + flUn;
+      if (flEq > flPeakR) flPeakR = flEq;
+      if (flEq < flMinR) flMinR = flEq;
+      const fdd = flEq - flPeakR;
+      if (fdd < flMaxDdR) flMaxDdR = fdd;
+    }
+    const flAbsDdR = Math.min(0, flMinR);
+    const flRDd = flMaxDdR < -1e-6 ? cumR / Math.abs(flMaxDdR) : (cumR > 0 ? 999 : 0);
+    const flAbsDdFixUsd = flAbsDdR * fixRiskUsd;
+    const flAbsDdFixPct = (flAbsDdFixUsd / startBal) * 100;
+    const flDdFixUsd = flMaxDdR * fixRiskUsd;
+
     return {
       pts, n, wins, wr: n ? (100 * wins) / n : 0,
       pf: negSum > 1e-9 ? posSum / negSum : (posSum > 0 ? 99 : 0),
       totalR: cumR, avgR: n ? cumR / n : 0, maxDdR, absDdR, rDd,
+      flDdR: flMaxDdR, flAbsDdR, flRDd, maxOpen, flAbsDdFixUsd, flAbsDdFixPct, flDdFixUsd,
       startBal, fixRiskUsd, blown,
       finalComp: eqComp, retCompPct: ((eqComp - startBal) / startBal) * 100,
       maxDdCompPct, maxDdCompUsd, absDdCompUsd, absDdCompPct,
@@ -262,6 +305,7 @@
         merged.push({
           sym: t.s, tf: t.tf, kind: t.k, t: t.t, exT: ex[1], ep: t.ep, exP: ex[2],
           isLong: t.d === 1, r: Number(ex[0]),
+          maeR: ex.length > 3 ? Number(ex[3]) : Math.min(0, Number(ex[0])),
         });
       }
     }
@@ -634,8 +678,8 @@
       ddLbl = isAbs ? `Abs DD (vs ${startTag})` : "Max DD (Peak→Low)";
       ddValTxt = isAbs ? `${stats.absDdCompPct.toFixed(1)}%` : `${stats.maxDdCompPct.toFixed(1)}%`;
       ddSubTxt = isAbs
-        ? `${fmtUsd(stats.absDdCompUsd)} below start · Peak→Low ${stats.maxDdCompPct.toFixed(1)}%`
-        : `Abs vs ${startTag}: ${stats.absDdCompPct.toFixed(1)}% (${fmtUsd(stats.absDdCompUsd)})`;
+        ? `${fmtUsd(stats.absDdCompUsd)} · Fl Abs ${stats.flAbsDdR.toFixed(1)}R · Open≤${stats.maxOpen}`
+        : `Fl Peak ${stats.flDdR.toFixed(1)}R · Abs ${stats.absDdCompPct.toFixed(1)}% · Open≤${stats.maxOpen}`;
       yrModeLbl = `${eqRiskPct}% Comp · standalone ${startTag}/yr`;
     } else if (eqScale === "fix") {
       kpiTitle = `Final Equity (${startTag}, $${Math.round(stats.fixRiskUsd)}/R Fixed) · ${periodLabel}`;
@@ -643,11 +687,11 @@
       kpiSub = `${stats.totalR >= 0 ? "+" : ""}${stats.totalR.toFixed(1)}R · avg ${fmtSign(stats.avgR, 3)}R / trade`;
       kpiPos = stats.finalFix >= stats.startBal;
       moValTxt = `${fmtUsd(stats.avgMoFixUsd, true)} / mo`;
-      ddLbl = isAbs ? `Abs DD (vs ${startTag})` : "Max DD (Peak→Low)";
-      ddValTxt = isAbs ? `${fmtUsd(stats.absDdFixUsd)}` : `${fmtUsd(stats.maxDdFixUsd)}`;
+      ddLbl = isAbs ? `Floating Abs DD (vs ${startTag})` : "Floating DD (Peak→Low)";
+      ddValTxt = isAbs ? `${fmtUsd(stats.flAbsDdFixUsd)}` : `${fmtUsd(stats.flDdFixUsd)}`;
       ddSubTxt = isAbs
-        ? `${stats.absDdFixPct.toFixed(1)}% below start · Peak→Low ${fmtUsd(stats.maxDdFixUsd)}`
-        : `Abs vs ${startTag}: ${fmtUsd(stats.absDdFixUsd)} (${stats.absDdFixPct.toFixed(1)}%)`;
+        ? `${stats.flAbsDdFixPct.toFixed(1)}% below start · Bal Abs ${fmtUsd(stats.absDdFixUsd)} · Open≤${stats.maxOpen}`
+        : `Bal Peak ${fmtUsd(stats.maxDdFixUsd)} · Fl Abs ${fmtUsd(stats.flAbsDdFixUsd)} · Open≤${stats.maxOpen}`;
       yrModeLbl = `Fixed $${Math.round(stats.fixRiskUsd)}/R · standalone ${startTag}/yr`;
     } else {
       kpiTitle = `Total Return · ${periodLabel}`;
@@ -655,11 +699,11 @@
       kpiSub = `Fixed ${startTag}: ${fmtUsd(stats.finalFix)} · avg ${fmtSign(stats.avgR, 3)}R`;
       kpiPos = stats.totalR >= 0;
       moValTxt = `${stats.avgMoR >= 0 ? "+" : ""}${stats.avgMoR.toFixed(2)}R / mo`;
-      ddLbl = isAbs ? "Abs DD (vs 0R)" : "Max DD (Peak→Low)";
-      ddValTxt = isAbs ? `${stats.absDdR.toFixed(1)}R` : `${stats.maxDdR.toFixed(1)}R`;
+      ddLbl = isAbs ? "Floating Abs DD (vs 0R)" : "Floating DD (Peak→Low)";
+      ddValTxt = isAbs ? `${stats.flAbsDdR.toFixed(1)}R` : `${stats.flDdR.toFixed(1)}R`;
       ddSubTxt = isAbs
-        ? `Peak→Low: ${stats.maxDdR.toFixed(1)}R · R/DD ${stats.rDd.toFixed(1)}x`
-        : `Abs vs 0R: ${stats.absDdR.toFixed(1)}R · R/DD ${stats.rDd.toFixed(1)}x`;
+        ? `Bal Abs: ${stats.absDdR.toFixed(1)}R · Fl R/DD ${stats.flRDd.toFixed(1)}x · Open≤${stats.maxOpen}`
+        : `Bal Peak: ${stats.maxDdR.toFixed(1)}R · Fl R/DD ${stats.flRDd.toFixed(1)}x · Open≤${stats.maxOpen}`;
       yrModeLbl = "Cum R";
     }
 
@@ -866,8 +910,11 @@
           finalUsd: finalFix,
           isApproxUsd: true,
           maxDdR: r.ddR,
-          maxDdSort: r.ddR,
-          rDd: r.rDd,
+          flDdR: r.flDdR != null ? r.flDdR : r.ddR,
+          flAbsDdR: r.flAbsDdR != null ? r.flAbsDdR : 0,
+          maxDdSort: ddMode === "abs" ? (r.flAbsDdR != null ? r.flAbsDdR : 0) : (r.flDdR != null ? r.flDdR : r.ddR),
+          maxOpen: r.maxOpen || 0,
+          rDd: r.flRDd != null ? r.flRDd : r.rDd,
           posA: r.posA,
           totA: r.totA,
           oosAvgR: r.oosAvgR,
@@ -902,7 +949,7 @@
           const bKey = `${t.k}|${exitMode}|${tf}`;
           let arr = buckets.get(bKey);
           if (!arr) { arr = []; buckets.set(bKey, arr); }
-          arr.push({ sym: t.s, tf: t.tf, kind: t.k, t: t.t, exT: ex[1], r: Number(ex[0]) });
+          arr.push({ sym: t.s, tf: t.tf, kind: t.k, t: t.t, exT: ex[1], r: Number(ex[0]), maeR: ex.length > 3 ? Number(ex[3]) : Math.min(0, Number(ex[0])) });
         }
       }
     }
@@ -946,7 +993,7 @@
           const isAbsDd = ddMode === "abs";
           const maxDdSort = eqScale === "comp"
             ? (isAbsDd ? m.absDdCompPct : m.maxDdCompPct)
-            : (eqScale === "fix" ? (isAbsDd ? m.absDdFixUsd : m.maxDdFixUsd) : (isAbsDd ? m.absDdR : m.maxDdR));
+            : (eqScale === "fix" ? (isAbsDd ? m.flAbsDdFixUsd : m.flDdFixUsd) : (isAbsDd ? m.flAbsDdR : m.flDdR));
 
           rows.push({
             setup,
@@ -963,12 +1010,17 @@
             isApproxUsd: false,
             maxDdR: m.maxDdR,
             absDdR: m.absDdR,
+            flDdR: m.flDdR,
+            flAbsDdR: m.flAbsDdR,
+            flAbsDdFixUsd: m.flAbsDdFixUsd,
+            flDdFixUsd: m.flDdFixUsd,
+            maxOpen: m.maxOpen,
             maxDdCompPct: m.maxDdCompPct,
             absDdCompPct: m.absDdCompPct,
             maxDdFixUsd: m.maxDdFixUsd,
             absDdFixUsd: m.absDdFixUsd,
             maxDdSort,
-            rDd: m.rDd,
+            rDd: m.flRDd,
             posA,
             totA: bySym.size,
             oosAvgR: oosN ? oosSum / oosN : null,
@@ -1097,8 +1149,9 @@
       ["pf", "PF", "right"],
       ["totalR", "Total R", "right"],
       ["finalUsd", isPrecomp ? `Fixed (${fmtUsd(eqStartBal)})` : `Final (${fmtUsd(eqStartBal)})`, "right"],
-      ["maxDdSort", isPrecomp ? "Peak DD" : (ddMode === "abs" ? "Abs DD" : "Peak DD"), "right"],
-      ["rDd", "R/DD", "right"],
+      ["maxDdSort", ddMode === "abs" ? "Fl Abs DD" : "Fl Peak DD", "right"],
+      ["rDd", "Fl R/DD", "right"],
+      ["maxOpen", "Open", "center"],
       ["posA", "Pos", "center"],
       ["oosAvgR", "OOS 24+", "right"],
     ];
@@ -1112,12 +1165,12 @@
       const rCls = r.totalR >= 0 ? "up" : "down";
       const usdCls = r.finalUsd >= eqStartBal ? "up" : "down";
       const ddTxt = r.precomp
-        ? `${r.maxDdR.toFixed(1)}R`
+        ? `${(ddMode === "abs" ? r.flAbsDdR : r.flDdR).toFixed(1)}R`
         : (eqScale === "comp"
           ? `${(ddMode === "abs" ? r.absDdCompPct : r.maxDdCompPct).toFixed(1)}%`
           : (eqScale === "fix"
-            ? `${fmtUsd(ddMode === "abs" ? r.absDdFixUsd : r.maxDdFixUsd)}`
-            : `${(ddMode === "abs" ? r.absDdR : r.maxDdR).toFixed(1)}R`));
+            ? `${fmtUsd(ddMode === "abs" ? r.flAbsDdFixUsd : r.flDdFixUsd)}`
+            : `${(ddMode === "abs" ? r.flAbsDdR : r.flDdR).toFixed(1)}R`));
       const rankBadge = idx < 3 && cmpSortDir === "desc" && !["setupLabel", "exitLabel", "tfLabel"].includes(cmpSortKey)
         ? `<span class="cmp-rank cmp-rank-${idx + 1}">${idx + 1}</span>`
         : `<span class="cmp-rank">${idx + 1}</span>`;
@@ -1140,6 +1193,7 @@
           <td class="${usdCls}"><strong>${fmtUsd(r.finalUsd)}</strong></td>
           <td class="down">${ddTxt}</td>
           <td class="${r.rDd >= 15 ? "up" : (r.rDd < 0 ? "down" : "")}"><strong>${rDdTxt}</strong></td>
+          <td class="mono rs-muted" style="text-align:center">${r.maxOpen || "—"}</td>
           <td class="mono ${posCls}" style="text-align:center">${posTxt}</td>
           <td class="${oosCls}">${oosTxt}</td>
         </tr>
@@ -1187,7 +1241,7 @@
         <div class="rs-table-scroll">
           <table class="rs-table rs-clickable cmp-table">
             <thead><tr>${thHtml}</tr></thead>
-            <tbody>${bodyHtml || `<tr><td colspan="13" class="rs-muted" style="text-align:center">No combos meet Min N ≥ ${cmpMinTrades}.</td></tr>`}</tbody>
+            <tbody>${bodyHtml || `<tr><td colspan="14" class="rs-muted" style="text-align:center">No combos meet Min N ≥ ${cmpMinTrades}.</td></tr>`}</tbody>
           </table>
         </div>
       </div>
@@ -1198,8 +1252,201 @@
     bindEvents(container);
   }
 
+  const MTF_SIG_LBL = {
+    kumobo_base: "KumoBO",
+    futsqueeze: "FutSqueeze",
+    futtwist: "FutTwist",
+    dbl_ichi: "DblIchi",
+    all5_align: "All-5",
+    double_pinch: "DblPinch",
+    bermuda: "Bermuda",
+    proj_tips: "ProjTip",
+    flats: "SpanB Flat",
+  };
+  const MTF_TRIG_LBL = {
+    kumobo: "KumoBO",
+    tk_cross: "TK Cross",
+    kijun_rec: "Kijun Rec",
+    dbl_ichi: "DblIchi",
+    all5: "All-5",
+  };
+  const MTF_EXIT_LBL = {
+    kumo_15: "Kumo SL=1.5",
+    kumo_cloud: "Kumo Cloud",
+  };
+
+  function renderMtf(container) {
+    if (mtfLoading) {
+      container.innerHTML = `${headerHtml()}<div class="rs-empty">Loading HTF→LTF MTF sweep…</div>`;
+      bindEvents(container);
+      return;
+    }
+    if (mtfError || !mtfCache) {
+      container.innerHTML = `${headerHtml()}<div class="rs-empty">MTF sweep unavailable.<div class="rs-err">${mtfError || ""}</div></div>`;
+      bindEvents(container);
+      return;
+    }
+    const pairs = mtfCache.pairs || [];
+    const sigs = mtfCache.signals || [];
+    const trigs = mtfCache.triggers || [];
+    const rawRows = mtfCache.rows || [];
+
+    const pairBtns = [["ALL", "ALL 10"], ...pairs.map((p) => [p, p.replace("->", "→")])]
+      .map(([k, lbl]) => `<button type="button" class="rs-chip ${mtfPair === k ? "active" : ""}" data-mtf-pair="${k}">${lbl}</button>`).join("");
+    const sigOpts = `<option value="ALL"${mtfSig === "ALL" ? " selected" : ""}>All HTF Signals</option>` +
+      sigs.map((s) => `<option value="${s}"${mtfSig === s ? " selected" : ""}>${MTF_SIG_LBL[s] || s}</option>`).join("");
+    const trigOpts = `<option value="ALL"${mtfTrig === "ALL" ? " selected" : ""}>All LTF Triggers</option>` +
+      trigs.map((t) => `<option value="${t}"${mtfTrig === t ? " selected" : ""}>${MTF_TRIG_LBL[t] || t}</option>`).join("");
+    const minBtns = [20, 50, 100, 300]
+      .map((n) => `<button type="button" class="rs-chip ${mtfMinN === n ? "active" : ""}" data-mtf-min="${n}">≥${n}</button>`).join("");
+    const limBtns = [[10, "Top 10"], [25, "Top 25"], [0, "All"]]
+      .map(([k, lbl]) => `<button type="button" class="rs-chip ${mtfLimit === k ? "active" : ""}" data-mtf-lim="${k}">${lbl}</button>`).join("");
+
+    const filtered = rawRows.filter((r) => {
+      if (mtfPair !== "ALL" && r.pair !== mtfPair) return false;
+      if (mtfSig !== "ALL" && r.sig !== mtfSig) return false;
+      if (mtfTrig !== "ALL" && r.trig !== mtfTrig) return false;
+      if (r.n < mtfMinN) return false;
+      if (mtfAll4Green) {
+        const mk = r.mkts || {};
+        if (!((mk.crypto || 0) > 0 && (mk.forex || 0) > 0 && (mk.commodity || 0) > 0 && (mk.index || 0) > 0)) return false;
+      }
+      return true;
+    });
+    const mult = mtfSortDir === "asc" ? 1 : -1;
+    filtered.sort((a, b) => {
+      const av = mtfSortKey.startsWith("mk_") ? (a.mkts?.[mtfSortKey.slice(3)] ?? -99) : (a[mtfSortKey] ?? -999);
+      const bv = mtfSortKey.startsWith("mk_") ? (b.mkts?.[mtfSortKey.slice(3)] ?? -99) : (b[mtfSortKey] ?? -999);
+      if (typeof av === "string") return av.localeCompare(bv) * mult;
+      return (av - bv) * mult;
+    });
+    const shown = mtfLimit > 0 ? filtered.slice(0, mtfLimit) : filtered;
+    const top1 = shown[0];
+    const all4 = filtered.filter((r) => r.mkts && r.mkts.crypto > 0 && r.mkts.forex > 0 && r.mkts.commodity > 0 && r.mkts.index > 0);
+    const top4 = all4.sort((a, b) => (b.flRDd || b.rDd) - (a.flRDd || a.rDd))[0];
+
+    const cols = [
+      ["pair", "HTF→LTF", "left"],
+      ["sig", "HTF Signal", "left"],
+      ["trig", "LTF Trigger", "left"],
+      ["exit", "SL/Exit", "left"],
+      ["n", "n", "right"],
+      ["wr", "WR%", "right"],
+      ["avgR", "avgR", "right"],
+      ["pf", "PF", "right"],
+      ["totR", "Total R", "right"],
+      ["flDdR", "Fl Peak DD", "right"],
+      ["flAbsDdR", "Fl Abs", "right"],
+      ["flRDd", "Fl R/DD", "right"],
+      ["maxOpen", "Open", "center"],
+      ["posA", "Pos", "center"],
+      ["oosAvgR", "OOS 24+", "right"],
+      ["mk_crypto", "Cry", "right"],
+      ["mk_forex", "FX", "right"],
+      ["mk_commodity", "Cmd", "right"],
+      ["mk_index", "Idx", "right"],
+    ];
+    const thHtml = cols.map(([key, lbl, align]) => {
+      const act = mtfSortKey === key;
+      const arr = act ? (mtfSortDir === "desc" ? " ▼" : " ▲") : "";
+      return `<th class="cmp-th${act ? " active" : ""}" data-mtf-sort="${key}" style="text-align:${align}">${lbl}${arr}</th>`;
+    }).join("");
+
+    const mCell = (v) => {
+      const x = Number(v || 0);
+      return `<td class="mono ${x > 0 ? "up" : (x < 0 ? "down" : "rs-muted")}">${fmtSign(x, 2)}</td>`;
+    };
+    const bodyHtml = shown.map((r, idx) => {
+      const rankBadge = idx < 3 && mtfSortDir === "desc"
+        ? `<span class="cmp-rank cmp-rank-${idx + 1}">${idx + 1}</span>`
+        : `<span class="cmp-rank">${idx + 1}</span>`;
+      const mk = r.mkts || {};
+      const flRDdVal = r.flRDd != null ? r.flRDd : r.rDd;
+      return `
+        <tr>
+          <td class="cmp-td-left">${rankBadge}<span class="cmp-tf-pill">${r.pair.replace("->", "→")}</span></td>
+          <td class="cmp-td-left"><strong>${MTF_SIG_LBL[r.sig] || r.sig}</strong></td>
+          <td class="cmp-td-left">${MTF_TRIG_LBL[r.trig] || r.trig}</td>
+          <td class="cmp-td-left rs-muted">${MTF_EXIT_LBL[r.exit] || r.exit}</td>
+          <td class="mono">${r.n.toLocaleString()}</td>
+          <td class="mono">${r.wr.toFixed(1)}%</td>
+          <td class="${r.avgR >= 0 ? "up" : "down"}">${fmtSign(r.avgR, 3)}R</td>
+          <td class="mono">${r.pf.toFixed(2)}</td>
+          <td class="${r.totR >= 0 ? "up" : "down"}"><strong>${r.totR >= 0 ? "+" : ""}${r.totR.toFixed(1)}R</strong></td>
+          <td class="down">${(r.flDdR != null ? r.flDdR : r.balDdR).toFixed(1)}R</td>
+          <td class="down">${(r.flAbsDdR || 0).toFixed(1)}R</td>
+          <td class="${flRDdVal >= 10 ? "up" : ""}"><strong>${flRDdVal.toFixed(1)}</strong></td>
+          <td class="mono rs-muted" style="text-align:center">${r.maxOpen || "—"}</td>
+          <td class="mono ${(r.posA / Math.max(1, r.totA)) >= 0.65 ? "up" : ""}" style="text-align:center">${r.posA}/${r.totA}</td>
+          <td class="${r.oosAvgR >= 0 ? "up" : "down"}">${fmtSign(r.oosAvgR, 3)}R</td>
+          ${mCell(mk.crypto)}${mCell(mk.forex)}${mCell(mk.commodity)}${mCell(mk.index)}
+        </tr>
+      `;
+    }).join("");
+
+    container.innerHTML = `
+      ${headerHtml()}
+      <div class="rs-panel eq-controls-panel">
+        <div class="eq-ctrl-row">
+          <span class="eq-ctrl-lbl">Pair</span>
+          <div class="rs-sym-group eq-scroll-group">${pairBtns}</div>
+        </div>
+        <div class="eq-ctrl-row eq-ctrl-row-wrap">
+          <span class="eq-ctrl-lbl">Filter</span>
+          <select id="mtfSigSel" class="eq-select" aria-label="HTF Signal">${sigOpts}</select>
+          <select id="mtfTrigSel" class="eq-select" aria-label="LTF Trigger">${trigOpts}</select>
+          <button type="button" class="rs-chip ${mtfAll4Green ? "active" : ""}" id="mtfAll4Btn">4/4 Mkts Green</button>
+          <span class="eq-ctrl-lbl eq-spacer">Min N</span>
+          <div class="rs-sym-group">${minBtns}</div>
+          <span class="eq-ctrl-lbl eq-spacer">Show</span>
+          <div class="rs-sym-group">${limBtns}</div>
+        </div>
+      </div>
+
+      <div class="rs-kpi-grid">
+        <div class="rs-kpi">
+          <div class="rs-kpi-k">Strategies Tested</div>
+          <div class="rs-kpi-v">${(mtfCache.totalTested || 0).toLocaleString()}</div>
+          <div class="rs-kpi-s">10 native HTF→LTF pairs · ${all4.length} green in ALL 4 mkts</div>
+        </div>
+        <div class="rs-kpi">
+          <div class="rs-kpi-k">#1 True Floating R/DD</div>
+          <div class="rs-kpi-v up">${top1 ? `${top1.pair.replace("->", "→")} · ${MTF_SIG_LBL[top1.sig] || top1.sig}` : "—"}</div>
+          <div class="rs-kpi-s">${top1 ? `→ ${MTF_TRIG_LBL[top1.trig] || top1.trig} · Fl R/DD ${(top1.flRDd || 0).toFixed(1)} · Open≤${top1.maxOpen || "—"}` : "No rows"}</div>
+        </div>
+        <div class="rs-kpi">
+          <div class="rs-kpi-k">Best 4/4 Markets Green</div>
+          <div class="rs-kpi-v up">${top4 ? `${top4.pair.replace("->", "→")} · ${MTF_SIG_LBL[top4.sig] || top4.sig}` : "—"}</div>
+          <div class="rs-kpi-s">${top4 ? `→ ${MTF_TRIG_LBL[top4.trig] || top4.trig} · n=${top4.n} · OOS ${fmtSign(top4.oosAvgR, 3)}R` : "Try lowering Min N"}</div>
+        </div>
+        <div class="rs-kpi">
+          <div class="rs-kpi-k">#1 Floating DD (vs 0R)</div>
+          <div class="rs-kpi-v down">${top1 ? `${(top1.flAbsDdR || 0).toFixed(1)}R` : "—"}</div>
+          <div class="rs-kpi-s">${top1 ? `Fl Peak ${(top1.flDdR || 0).toFixed(1)}R · Bal ${(top1.balDdR || 0).toFixed(1)}R` : ""}</div>
+        </div>
+      </div>
+
+      <div class="rs-panel">
+        <div class="eq-panel-hdr">
+          <div class="rs-panel-title">True MTF Sweep (HTF Closed Signal → LTF Entry)</div>
+          <span class="eq-panel-hint">Mark-to-Market Floating DD · Click header to sort</span>
+        </div>
+        <div class="rs-table-scroll">
+          <table class="rs-table cmp-table">
+            <thead><tr>${thHtml}</tr></thead>
+            <tbody>${bodyHtml || `<tr><td colspan="19" class="rs-muted" style="text-align:center">No MTF strategies match these filters.</td></tr>`}</tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="rs-foot">${mtfCache.note || ""} · Updated ${mtfCache.generatedAt || ""}</div>
+    `;
+    bindEvents(container);
+  }
+
   function renderActive(container) {
     if (activeTab === "compare") renderCompare(container);
+    else if (activeTab === "mtf") renderMtf(container);
     else renderEquity(container);
   }
 
@@ -1393,6 +1640,34 @@
     if (ref) ref.addEventListener("click", () => App.renderStats(container, true));
     const close = container.querySelector("#rsCloseBtn");
     if (close && App.closeResearch) close.addEventListener("click", () => App.closeResearch());
+
+    // MTF tab controls
+    container.querySelectorAll("[data-mtf-pair]").forEach((btn) => {
+      btn.addEventListener("click", () => { mtfPair = btn.getAttribute("data-mtf-pair"); renderMtf(container); });
+    });
+    const mSig = container.querySelector("#mtfSigSel");
+    if (mSig) mSig.addEventListener("change", () => { mtfSig = mSig.value; renderMtf(container); });
+    const mTrig = container.querySelector("#mtfTrigSel");
+    if (mTrig) mTrig.addEventListener("change", () => { mtfTrig = mTrig.value; renderMtf(container); });
+    const mAll4 = container.querySelector("#mtfAll4Btn");
+    if (mAll4) mAll4.addEventListener("click", () => { mtfAll4Green = !mtfAll4Green; renderMtf(container); });
+    container.querySelectorAll("[data-mtf-min]").forEach((btn) => {
+      btn.addEventListener("click", () => { mtfMinN = Number(btn.getAttribute("data-mtf-min")) || 50; renderMtf(container); });
+    });
+    container.querySelectorAll("[data-mtf-lim]").forEach((btn) => {
+      btn.addEventListener("click", () => { mtfLimit = Number(btn.getAttribute("data-mtf-lim")); renderMtf(container); });
+    });
+    container.querySelectorAll("[data-mtf-sort]").forEach((th) => {
+      th.addEventListener("click", () => {
+        const key = th.getAttribute("data-mtf-sort");
+        if (mtfSortKey === key) mtfSortDir = mtfSortDir === "desc" ? "asc" : "desc";
+        else {
+          mtfSortKey = key;
+          mtfSortDir = ["pair", "sig", "trig", "exit"].includes(key) ? "asc" : "desc";
+        }
+        renderMtf(container);
+      });
+    });
   }
 
   async function ensureEquityTfs(container, tfList, force = false) {
@@ -1456,10 +1731,27 @@
     }
   }
 
+  async function ensureMtfData(container, force = false) {
+    if (!force && mtfCache) { renderMtf(container); return; }
+    mtfLoading = true; mtfError = null; renderMtf(container);
+    try {
+      mtfCache = await App.api.getMtfSweep();
+    } catch (err) {
+      mtfError = err.message || "Failed to load MTF sweep";
+    } finally {
+      mtfLoading = false;
+      renderMtf(container);
+    }
+  }
+
   App.renderStats = async function renderStats(container, force = false) {
     if (!container) return;
     if (activeTab === "compare") {
       await ensureCompareData(container, force);
+      return;
+    }
+    if (activeTab === "mtf") {
+      await ensureMtfData(container, force);
       return;
     }
     await ensureEquityTfs(container, Array.from(eqTfs), force);

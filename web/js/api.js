@@ -54,6 +54,7 @@
     },
     getEquity: (tf = "4h") => fetchJson(`/api/ichimoku/equity?tf=${encodeURIComponent(tf)}`),
     getTfCombos: () => fetchJson("/api/ichimoku/tf-combos"),
+    getMtfSweep: () => fetchJson("/api/ichimoku/mtf-sweep"),
     getPositions: ({ market, source, symbol, tf, exitMode = "kumo_trail", objFilter = "all", sniperOnly = true, minLen = 10, tolAtr = 0 }) => {
       const q = new URLSearchParams({
         market, source, symbol, tf,

@@ -239,8 +239,17 @@ def get_equity_curves(tf: str = Query("4h")) -> dict[str, Any]:
 
 @router.get("/tf-combos")
 def get_tf_combos_summary() -> dict[str, Any]:
-    """Return precomputed 31 TF-subset x 10 setups x 3 exits (930 combos) summary with IS/OOS splits."""
+    """Return precomputed 31 TF-subset x 10 setups x 3 exits (930 combos) summary with Floating DD & IS/OOS splits."""
     path = equity_report_path("4h").parent / "tf_combos_summary.json"
     if not path.exists():
         raise HTTPException(status_code=404, detail="TF combos summary not found. Run trade_analysis.compare_tf_combos.")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+@router.get("/mtf-sweep")
+def get_mtf_sweep_report() -> dict[str, Any]:
+    """Return precomputed exhaustive HTF Signal -> LTF Trigger sweep with TRUE Mark-to-Market Floating Equity DD."""
+    path = equity_report_path("4h").parent / "mtf_sweep_report.json"
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="MTF sweep report not found. Run trade_analysis.mtf_sweep.")
     return json.loads(path.read_text(encoding="utf-8"))

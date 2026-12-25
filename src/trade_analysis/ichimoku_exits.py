@@ -171,13 +171,19 @@ def simulate_position(
     exit_idx = end_idx
     exit_price = closes[end_idx]
     outcome = "open" if end_idx == n - 1 else "timeout"
+    mae_r = 0.0  # worst floating adverse excursion in R (<= 0) while position is open!
 
     # Conservative check on entry bar itself: adverse SL check ONLY (no free TP on entry bar!)
     if (is_long and lows[entry_idx] <= cur_sl) or ((not is_long) and highs[entry_idx] >= cur_sl):
         exit_idx = entry_idx
         exit_price = cur_sl
         outcome = "loss"
+        mae_r = min(0.0, ((cur_sl - entry_price) if is_long else (entry_price - cur_sl)) / risk)
     else:
+        # Track adverse excursion on entry bar itself
+        adv_e = ((lows[entry_idx] - entry_price) if is_long else (entry_price - highs[entry_idx])) / risk
+        if adv_e < mae_r:
+            mae_r = adv_e
         for i in range(entry_idx + 1, end_idx + 1):
             h = highs[i]
             l = lows[i]
@@ -186,8 +192,14 @@ def simulate_position(
                 exit_idx = i
                 exit_price = cur_sl
                 r_raw = ((exit_price - entry_price) if is_long else (entry_price - exit_price)) / risk
+                if r_raw < mae_r:
+                    mae_r = r_raw
                 outcome = "win" if r_raw > 0 else "loss"
                 break
+            # Track intra-bar floating adverse excursion BEFORE any favorable exit
+            adv_i = ((l - entry_price) if is_long else (entry_price - h)) / risk
+            if adv_i < mae_r:
+                mae_r = adv_i
             # 2) Check TP if this mode uses one
             if tp_price is not None:
                 if (is_long and h >= tp_price) or ((not is_long) and l <= tp_price):
@@ -257,6 +269,8 @@ def simulate_position(
         "outcome": outcome,
         "rGross": round(float(r_gross), 3),
         "rNet": round(float(r_net), 3),
+        "maeR": round(float(mae_r - fee_r), 3),
+        "risk": float(risk),
         "barsHeld": int(exit_idx - entry_idx),
         "exitMode": exit_mode,
         "trail": trail_pts if record_trail else None,
