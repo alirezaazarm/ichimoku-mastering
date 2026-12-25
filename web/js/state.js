@@ -136,7 +136,7 @@
       marketFilter: savedPositions.marketFilter || "ALL",
       assetFilter: savedPositions.assetFilter || "ALL",
       setup: savedPositions.setup || "kumobo_base",
-      exitMode: savedPositions.exitMode || "kumo_trail",
+      exitMode: savedPositions.exitMode || "2stage_near_4r",
       tfs: Array.isArray(savedPositions.tfs) && savedPositions.tfs.length ? savedPositions.tfs : ["4h", "1w"],
       overlap: savedPositions.overlap || "per_symbol",
       htf: savedPositions.htf || "4h",
@@ -145,6 +145,7 @@
       trig: savedPositions.trig || "all5",
       year: savedPositions.year || "ALL",
       month: savedPositions.month || "ALL",
+      idxLongOnly: Boolean(savedPositions.idxLongOnly),
     },
     atrTol: savedAtrTol.value !== undefined ? Math.max(0, Math.min(5, Number(savedAtrTol.value))) : 0.20,
     tipsConfig: {

@@ -10,7 +10,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query
 
 from trade_analysis.equity_curve import equity_report_path
-from trade_analysis.ichimoku_exits import compute_chart_positions, exits_report_path
+from trade_analysis.ichimoku_exits import _compute_kumo_closed, compute_chart_positions
 from trade_ichimoku import extract_bermudas, extract_flats, extract_tips
 
 from ..config import TIMEFRAMES
@@ -195,7 +195,6 @@ def get_simulated_positions(
         try:
             ht, _ho, hh, hl, hc = fetch_ohlc_series(market, source, symbol, htf, max_bars=50000)
             if ht:
-                from trade_analysis.bermuda_study import _compute_kumo_closed
                 htf_kumo = _compute_kumo_closed(ht, hh, hl, hc, TIMEFRAMES[htf][1])
         except Exception:
             htf_kumo = None
@@ -214,15 +213,6 @@ def get_simulated_positions(
         "computeMs": round((time.perf_counter() - t0) * 1000.0, 1),
         **res,
     }
-
-
-@router.get("/exits-report")
-def get_exits_report() -> dict[str, Any]:
-    """Return cached multi-asset Ichimoku dynamic exit comparison report."""
-    path = exits_report_path()
-    if not path.exists():
-        raise HTTPException(status_code=404, detail="Exits report not found.")
-    return json.loads(path.read_text(encoding="utf-8"))
 
 
 @router.get("/equity")
@@ -299,6 +289,7 @@ def get_positions_from_equity(
     trig: str = Query("all5"),
     year: str = Query("ALL"),
     month: str = Query("ALL"),
+    idx_long_only: bool = Query(False),
 ) -> dict[str, Any]:
     """Return exact active Equity setup positions for `symbol` so Chart draws them across ALL timeframes."""
     sym_u = symbol.upper()
@@ -325,6 +316,8 @@ def get_positions_from_equity(
                 continue
             ex = tr.get("e", {}).get(exit_mode)
             if ex:
+                if idx_long_only and tr.get("m") == "index" and tr["d"] != 1:
+                    continue
                 raw_trades.append({
                     "t": int(tr["t"]), "exT": int(ex[1]), "ep": float(tr["ep"]), "exP": float(ex[2]),
                     "r": float(ex[0]), "isLong": tr["d"] == 1, "tf": f"{htf}→{ltf}", "kind": f"{sig}→{trig}",
@@ -343,13 +336,14 @@ def get_positions_from_equity(
                     continue
                 if market_filter != "ALL" and tr.get("m", "crypto") != market_filter:
                     continue
-                if setup == "combined":
-                    if tr["k"] not in ("kumobo_base", "proj_tips", "bermuda"):
-                        continue
-                elif tr["k"] != setup:
+                if setup not in ("dbl_ichi", "all5_align", "double_pinch", "kumobo_base", "kumobo_mid", "futsqueeze", "futtwist", "flats"):
+                    continue
+                if tr["k"] != setup:
                     continue
                 ex = tr.get("e", {}).get(exit_mode)
                 if ex:
+                    if idx_long_only and tr.get("m") == "index" and tr["d"] != 1:
+                        continue
                     raw_trades.append({
                         "t": int(tr["t"]), "exT": int(ex[1]), "ep": float(tr["ep"]), "exP": float(ex[2]),
                         "r": float(ex[0]), "isLong": tr["d"] == 1, "tf": tf, "kind": tr["k"],

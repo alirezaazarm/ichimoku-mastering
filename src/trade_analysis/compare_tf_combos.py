@@ -26,7 +26,7 @@ from typing import Any
 
 from trade_analysis.equity_curve import EVENTS_DIR, NATIVE_TFS, equity_report_path
 
-EXITS = ("kumo_trail", "kijun_trail", "fixed_1_2")
+EXITS = ("2stage_near_4r", "kumo_trail", "kumo_near", "kijun_trail")
 SETUPS = (
     "dbl_ichi",
     "all5_align",
@@ -35,8 +35,6 @@ SETUPS = (
     "kumobo_mid",
     "futsqueeze",
     "futtwist",
-    "proj_tips",
-    "bermuda",
     "flats",
 )
 TS_2020 = int(datetime(2020, 1, 1, tzinfo=timezone.utc).timestamp())

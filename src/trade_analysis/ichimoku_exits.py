@@ -29,7 +29,26 @@ from trade_ichimoku import extract_bermudas, extract_events
 from trade_web.config import DATA_DIR, TIMEFRAMES
 
 EVENTS_DIR = DATA_DIR / "events"
-EXIT_MODES = ("kumo_trail", "kijun_trail", "tenkan_trail", "bermuda_tp", "fixed_1_2")
+EXIT_MODES = ("kumo_trail", "2stage_near_4r", "kumo_near", "kijun_trail", "tenkan_trail", "bermuda_tp", "fixed_1_2")
+
+
+def _compute_kumo_closed(
+    times: list[int], highs: list[float], lows: list[float], closes: list[float], tf_sec: int
+) -> tuple[list[int], list[int]]:
+    """Return (bar_close_ts_list, kumo_state_list) strictly causal (no lookahead)."""
+    ind = _compute_ichimoku_and_atr(highs, lows, closes)
+    sa, sb = ind["span_a"], ind["span_b"]
+    st = []
+    for i in range(len(closes)):
+        if math.isnan(sa[i]) or math.isnan(sb[i]):
+            st.append(0)
+        elif closes[i] > max(sa[i], sb[i]):
+            st.append(1)
+        elif closes[i] < min(sa[i], sb[i]):
+            st.append(-1)
+        else:
+            st.append(0)
+    return ([int(t) + tf_sec for t in times], st)
 
 
 def exits_report_path() -> Path:
@@ -172,6 +191,7 @@ def simulate_position(
     exit_price = closes[end_idx]
     outcome = "open" if end_idx == n - 1 else "timeout"
     mae_r = 0.0  # worst floating adverse excursion in R (<= 0) while position is open!
+    peak_fav_r = 0.0  # best favorable excursion in R (used by 2stage_near_4r!)
 
     # Conservative check on entry bar itself: adverse SL check ONLY (no free TP on entry bar!)
     if (is_long and lows[entry_idx] <= cur_sl) or ((not is_long) and highs[entry_idx] >= cur_sl):
@@ -200,6 +220,9 @@ def simulate_position(
             adv_i = ((l - entry_price) if is_long else (entry_price - h)) / risk
             if adv_i < mae_r:
                 mae_r = adv_i
+            fav_hi_r = ((h - entry_price) if is_long else (entry_price - l)) / risk
+            if fav_hi_r > peak_fav_r:
+                peak_fav_r = fav_hi_r
             # 2) Check TP if this mode uses one
             if tp_price is not None:
                 if (is_long and h >= tp_price) or ((not is_long) and l <= tp_price):
@@ -219,7 +242,7 @@ def simulate_position(
                     cur_sl = entry_price
                     if record_trail:
                         trail_pts.append([int(times[i]), round(float(cur_sl), 6)])
-            if exit_mode in ("kumo_trail", "kijun_trail", "tenkan_trail"):
+            if exit_mode in ("kumo_trail", "2stage_near_4r", "kumo_near", "kijun_trail", "tenkan_trail"):
                 if fav_close >= 1.0 * atr_ref:
                     activated_trail = True
                 if activated_trail:
@@ -230,6 +253,21 @@ def simulate_position(
                         if math.isfinite(sa) and math.isfinite(sb):
                             # Far edge of cloud gives breathing room for big trend runners!
                             cand = (min(sa, sb) - 0.1 * atr_ref) if is_long else (max(sa, sb) + 0.1 * atr_ref)
+                    elif exit_mode == "kumo_near":
+                        sa = ind["span_a"][i]
+                        sb = ind["span_b"][i]
+                        if math.isfinite(sa) and math.isfinite(sb):
+                            cand = (max(sa, sb) - 0.05 * atr_ref) if is_long else (min(sa, sb) + 0.05 * atr_ref)
+                    elif exit_mode == "2stage_near_4r":
+                        sa = ind["span_a"][i]
+                        sb = ind["span_b"][i]
+                        if math.isfinite(sa) and math.isfinite(sb):
+                            if peak_fav_r >= 4.0:
+                                # Stage 2: lock trend gains tightly at near cloud edge after +4R!
+                                cand = (max(sa, sb) - 0.05 * atr_ref) if is_long else (min(sa, sb) + 0.05 * atr_ref)
+                            else:
+                                # Stage 1: wide breathing room at far cloud edge
+                                cand = (min(sa, sb) - 0.1 * atr_ref) if is_long else (max(sa, sb) + 0.1 * atr_ref)
                     elif exit_mode == "kijun_trail":
                         kj = ind["kijun"][i]
                         if math.isfinite(kj):

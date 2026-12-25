@@ -1,11 +1,5 @@
-"""Phase 1 ATR-normalized multi-timeframe event-study pipeline."""
+"""Pure-Ichimoku quantitative backtesting and strategy analysis package."""
 
-from .phase1 import run_phase1, summary_path_for
-from .phase2 import phase2_report_path, run_phase2
-from .phase25_features import phase25_report_path, run_phase25
+from .ichimoku_exits import _compute_kumo_closed, simulate_position
 
-__all__ = [
-    "run_phase1", "summary_path_for",
-    "run_phase2", "phase2_report_path",
-    "run_phase25", "phase25_report_path",
-]
+__all__ = ["_compute_kumo_closed", "simulate_position"]

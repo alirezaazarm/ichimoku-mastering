@@ -70,8 +70,6 @@ HTF_SIGNALS = (
     "dbl_ichi",
     "all5_align",
     "double_pinch",
-    "bermuda",
-    "proj_tips",
     "flats",
 )
 LTF_TRIGGERS = (
@@ -81,7 +79,7 @@ LTF_TRIGGERS = (
     "dbl_ichi",
     "all5",
 )
-EXIT_SL_MODES = ("kumo_15", "kumo_cloud")
+EXIT_SL_MODES = ("kumo_15", "kumo_cloud", "2stage_20")
 WINDOW_HTF_BARS = 3  # HTF signal stays valid for 3 closed HTF bars for LTF trigger
 TS_2020 = int(datetime(2020, 1, 1, tzinfo=timezone.utc).timestamp())
 TS_2024 = int(datetime(2024, 1, 1, tzinfo=timezone.utc).timestamp())
@@ -539,6 +537,10 @@ def main() -> None:
                         is_l = d == 1
                         if em == "kumo_15":
                             sl = (ep - 1.5 * a) if is_l else (ep + 1.5 * a)
+                            sim_mode = "kumo_trail"
+                        elif em == "2stage_20":
+                            sl = (ep - 2.0 * a) if is_l else (ep + 2.0 * a)
+                            sim_mode = "2stage_near_4r"
                         else:
                             if not (math.isfinite(sa[bi]) and math.isfinite(sb[bi])):
                                 continue
@@ -547,9 +549,10 @@ def main() -> None:
                             rk = abs(ep - sl)
                             if (is_l and sl >= ep) or ((not is_l) and sl <= ep) or not (0.3 * a <= rk <= 6.0 * a):
                                 continue
+                            sim_mode = "kumo_trail"
                         sim = simulate_position(
                             t_a, h_a, l_a, c_a, ind, ei, ep, is_l, sl,
-                            "kumo_trail", max_hold_bars=180, fee_pct_rt=fee, immediate_trail=(em == "kumo_cloud"),
+                            sim_mode, max_hold_bars=180, fee_pct_rt=fee, immediate_trail=(em == "kumo_cloud"),
                         )
                         if not sim:
                             continue
@@ -736,6 +739,10 @@ def compute_mtf_trades_payload(
             is_l = d == 1
             if exit_mode == "kumo_15":
                 sl = (ep - 1.5 * a) if is_l else (ep + 1.5 * a)
+                sim_mode = "kumo_trail"
+            elif exit_mode == "2stage_20":
+                sl = (ep - 2.0 * a) if is_l else (ep + 2.0 * a)
+                sim_mode = "2stage_near_4r"
             else:
                 if not (math.isfinite(sa[bi]) and math.isfinite(sb[bi])):
                     continue
@@ -744,9 +751,10 @@ def compute_mtf_trades_payload(
                 rk = abs(ep - sl)
                 if (is_l and sl >= ep) or ((not is_l) and sl <= ep) or not (0.3 * a <= rk <= 6.0 * a):
                     continue
+                sim_mode = "kumo_trail"
             sim = simulate_position(
                 t_a, h_a, l_a, c_a, ind, ei, ep, is_l, sl,
-                "kumo_trail", max_hold_bars=180, fee_pct_rt=fee, immediate_trail=(exit_mode == "kumo_cloud"),
+                sim_mode, max_hold_bars=180, fee_pct_rt=fee, immediate_trail=(exit_mode == "kumo_cloud"),
             )
             if not sim:
                 continue

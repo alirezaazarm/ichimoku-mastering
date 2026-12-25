@@ -33,8 +33,7 @@ from typing import Any
 
 import duckdb
 
-from trade_analysis.bermuda_study import _compute_kumo_closed
-from trade_analysis.ichimoku_exits import _compute_ichimoku_and_atr, simulate_position
+from trade_analysis.ichimoku_exits import _compute_ichimoku_and_atr, _compute_kumo_closed, simulate_position
 from trade_ichimoku import extract_events
 from trade_web.config import DATA_DIR, TIMEFRAMES
 
@@ -161,18 +160,20 @@ def _extract_symbol_tf_trades(
     trades: list[dict[str, Any]] = []
     prev_be = -10**9
 
-    def _run_three_exits(
+    def _run_exits(
         ei: int, ep: float, is_long: bool, sl: float, max_hold: int = 120, be_at_r: float | None = None, immediate_trail: bool = False
     ) -> dict[str, list[float]] | None:
         pk = simulate_position(t_a, h_a, l_a, c_a, ind, ei, ep, is_long, sl, "kumo_trail", max_hold_bars=max_hold, fee_pct_rt=fee, be_at_r=be_at_r, immediate_trail=immediate_trail)
+        p2 = simulate_position(t_a, h_a, l_a, c_a, ind, ei, ep, is_long, sl, "2stage_near_4r", max_hold_bars=max_hold, fee_pct_rt=fee, be_at_r=be_at_r, immediate_trail=immediate_trail)
+        pn = simulate_position(t_a, h_a, l_a, c_a, ind, ei, ep, is_long, sl, "kumo_near", max_hold_bars=max_hold, fee_pct_rt=fee, be_at_r=be_at_r, immediate_trail=immediate_trail)
         pj = simulate_position(t_a, h_a, l_a, c_a, ind, ei, ep, is_long, sl, "kijun_trail", max_hold_bars=max_hold, fee_pct_rt=fee, be_at_r=be_at_r, immediate_trail=immediate_trail)
-        pf = simulate_position(t_a, h_a, l_a, c_a, ind, ei, ep, is_long, sl, "fixed_1_2", max_hold_bars=max_hold, fee_pct_rt=fee, be_at_r=be_at_r, immediate_trail=immediate_trail)
-        if not (pk and pj and pf):
+        if not (pk and p2 and pn and pj):
             return None
         return {
             "kumo_trail": [round(pk["rNet"], 3), int(pk["exitTime"]), round(pk["exitPrice"], 5), round(pk["maeR"], 3)],
+            "2stage_near_4r": [round(p2["rNet"], 3), int(p2["exitTime"]), round(p2["exitPrice"], 5), round(p2["maeR"], 3)],
+            "kumo_near": [round(pn["rNet"], 3), int(pn["exitTime"]), round(pn["exitPrice"], 5), round(pn["maeR"], 3)],
             "kijun_trail": [round(pj["rNet"], 3), int(pj["exitTime"]), round(pj["exitPrice"], 5), round(pj["maeR"], 3)],
-            "fixed_1_2": [round(pf["rNet"], 3), int(pf["exitTime"]), round(pf["exitPrice"], 5), round(pf["maeR"], 3)],
         }
 
     def _sanyaku(ref: int, is_long: bool) -> int:
@@ -204,89 +205,8 @@ def _extract_symbol_tf_trades(
             "ep": round(float(ep), 5), "e": ex,
         })
 
-    # 1) Projected Cloud Tips (Sniper: Sanyaku>=2 + clen<=15 + vel3<1.8) & 2) Bermuda Sniper
-    for c_s, c_e in clouds:
-        if c_e - c_s < 2:
-            continue
-        clen = c_e - c_s + 1
-        confirm_i = c_e - disp
-        order_i = confirm_i + 2
-        if confirm_i < 28 or order_i >= n - 5:
-            continue
-        mx_v = -1e18; mx_i = -1; mn_v = 1e18; mn_i = -1
-        c_lo = 1e18; c_hi = -1e18; area_raw = 0.0
-        for k in range(c_s, c_e + 1):
-            a_v, b_v = sa_f[k], sb_f[k]
-            if math.isfinite(a_v):
-                if a_v > mx_v: mx_v = a_v; mx_i = k
-                if a_v < mn_v: mn_v = a_v; mn_i = k
-                if a_v < c_lo: c_lo = a_v
-                if a_v > c_hi: c_hi = a_v
-            if math.isfinite(b_v):
-                if b_v > mx_v: mx_v = b_v; mx_i = k
-                if b_v < mn_v: mn_v = b_v; mn_i = k
-                if b_v < c_lo: c_lo = b_v
-                if b_v > c_hi: c_hi = b_v
-            if math.isfinite(a_v) and math.isfinite(b_v):
-                area_raw += abs(a_v - b_v)
-
-        seen_tip_prices: set[float] = set()
-        for tip_i, tip_v in ((mx_i, mx_v), (mn_i, mn_v)):
-            if clen > 15 or not (c_s < tip_i < c_e):
-                continue
-            rk = round(tip_v, 6)
-            if rk in seen_tip_prices:
-                continue
-            seen_tip_prices.add(rk)
-            if tip_i < order_i and any(l_a[k] <= tip_v <= h_a[k] for k in range(tip_i + 1, order_i)):
-                continue
-            touch_i = -1
-            for k in range(max(tip_i + 1, order_i), min(n, c_e + 1)):
-                if l_a[k] <= tip_v <= h_a[k]:
-                    touch_i = k
-                    break
-            if touch_i == -1 or touch_i + 5 >= n:
-                continue
-            ref = touch_i - 1
-            if not _is_clean_bar(market, h_a, l_a, c_a, atr, ref):
-                continue
-            a = atr[ref]
-            is_long = c_a[ref] >= tip_v
-            vel3 = ((-1 if is_long else 1) * (c_a[ref] - c_a[ref - 3]) / a) if ref >= 3 else 0.0
-            if vel3 >= 1.8 or _sanyaku(ref, is_long) < 2:
-                continue
-            sl = (tip_v - a) if is_long else (tip_v + a)
-            ex = _run_three_exits(touch_i, tip_v, is_long, sl, max_hold=150)
-            if ex:
-                _push("proj_tips", int(t_a[touch_i]), is_long, tip_v, ex)
-
-        if c_e < n - 5 and math.isfinite(c_lo) and math.isfinite(c_hi):
-            if not any(h_a[k] >= c_lo and l_a[k] <= c_hi for k in range(c_s, c_e + 1)):
-                is_bull = sa_f[c_s] >= sb_f[c_s]
-                is_b2b = (c_s - prev_be) <= 5
-                prev_be = c_e
-                atr_e = atr[c_e] if (math.isfinite(atr[c_e]) and atr[c_e] > 0) else c_hi * 0.01
-                avg_thick = (area_raw / atr_e) / max(1, c_e - c_s + 1)
-                zh_atr = (c_hi - c_lo) / atr_e
-                touch_b = -1
-                for k in range(c_e + 1, n):
-                    if h_a[k] >= c_lo and l_a[k] <= c_hi:
-                        touch_b = k
-                        break
-                if touch_b != -1 and touch_b + 5 < n and _is_clean_bar(market, h_a, l_a, c_a, atr, touch_b - 1):
-                    ref = touch_b - 1
-                    a = atr[ref]
-                    is_long = c_a[ref] >= 0.5 * (c_lo + c_hi)
-                    ep = c_hi if is_long else c_lo
-                    is_anom = (is_long and is_bull) or ((not is_long) and (not is_bull))
-                    vel3 = ((-1 if is_long else 1) * (c_a[ref] - c_a[ref - 3]) / a) if ref >= 3 else 0.0
-                    if avg_thick < 1.5 and zh_atr < 4.0 and vel3 < 1.8 and (is_anom or is_b2b) and _sanyaku(ref, is_long) >= 2:
-                        sl = (ep - a) if is_long else (ep + a)
-                        ex = _run_three_exits(touch_b, ep, is_long, sl, max_hold=150)
-                        if ex:
-                            _push("bermuda", int(t_a[touch_b]), is_long, ep, ex)
-
-    # 3) Flats (SpanB Sniper)
+    # 1) Pruned dead setups (proj_tips, bermuda, combined) — see Exp 26 in docs/RESEARCH_JOURNAL.md
+    # 2) Flats (SpanB Sniper, kept per user decision)
     fl_evs = extract_events(
         t_a, h_a, l_a, c_a, tf_sec,
         include=("flat",), lines=("span_b",),
@@ -314,7 +234,7 @@ def _extract_symbol_tf_trades(
             continue
         ep = float(e["price"])
         sl = (ep - a) if is_long else (ep + a)
-        ex = _run_three_exits(ei, ep, is_long, sl, max_hold=150)
+        ex = _run_exits(ei, ep, is_long, sl, max_hold=150)
         if ex:
             last_fl_ex = ex["kumo_trail"][1]
             _push("flats", int(t_a[ei]), is_long, ep, ex)
@@ -359,16 +279,16 @@ def _extract_symbol_tf_trades(
         sl20 = (ep - 2.0 * a) if is_long else (ep + 2.0 * a)
         fut_al = (fsa > fsb) if is_long else (fsa < fsb)
 
-        # 4a) UNIVERSAL 24-ASSET WINNER: KumoBO MID Base [0.5, 1.2) ATR (SL=1.5)
+        # 4a) UNIVERSAL 24-ASSET WINNER: KumoBO MID Base [0.5, 1.2) ATR (upgraded SL=2.0 ATR — Exp 26!)
         if ksp != ks and 0.5 <= k_thick < 1.2 and ts_in > last_ex["kumobo_base"]:
-            ex = _run_three_exits(i + 1, ep, is_long, sl15, max_hold=150)
+            ex = _run_exits(i + 1, ep, is_long, sl20, max_hold=150)
             if ex:
                 last_ex["kumobo_base"] = ex["kumo_trail"][1]
                 _push("kumobo_base", ts_in, is_long, ep, ex)
 
         # 4b) LOW-DD CRYPTO/COMBINED WINNER: KumoBO MID + FutKumo+ + SL=2.0 + BE@+1R
         if ksp != ks and 0.5 <= k_thick < 1.2 and fut_al and ts_in > last_ex["kumobo_mid"]:
-            ex = _run_three_exits(i + 1, ep, is_long, sl20, max_hold=150, be_at_r=1.0)
+            ex = _run_exits(i + 1, ep, is_long, sl20, max_hold=150, be_at_r=1.0)
             if ex:
                 last_ex["kumobo_mid"] = ex["kumo_trail"][1]
                 _push("kumobo_mid", ts_in, is_long, ep, ex)
@@ -378,7 +298,7 @@ def _extract_symbol_tf_trades(
             tk_al = (tk[i] > kj[i]) if is_long else (tk[i] < kj[i])
             ch_al = (c_a[i] > h_a[i - disp]) if is_long else (c_a[i] < l_a[i - disp])
             if tk_al and ch_al:
-                ex = _run_three_exits(i + 1, ep, is_long, sl15, max_hold=150)
+                ex = _run_exits(i + 1, ep, is_long, sl15, max_hold=150)
                 if ex:
                     last_ex["futsqueeze"] = ex["kumo_trail"][1]
                     _push("futsqueeze", ts_in, is_long, ep, ex)
@@ -387,7 +307,7 @@ def _extract_symbol_tf_trades(
         tw_up = pfsa <= pfsb and fsa > fsb and ks == 1
         tw_dn = pfsa >= pfsb and fsa < fsb and ks == -1
         if (tw_up or tw_dn) and ts_in > last_ex["futtwist"]:
-            ex = _run_three_exits(i + 1, ep, is_long, sl15, max_hold=150)
+            ex = _run_exits(i + 1, ep, is_long, sl15, max_hold=150)
             if ex:
                 last_ex["futtwist"] = ex["kumo_trail"][1]
                 _push("futtwist", ts_in, is_long, ep, ex)
@@ -456,7 +376,7 @@ def _extract_symbol_tf_trades(
                 sl_k = (lo_k - 0.1 * a) if up else (hi_k + 0.1 * a)
                 risk_k = abs(ep - sl_k)
                 if ((up and sl_k < ep) or (dn and sl_k > ep)) and 0.3 * a <= risk_k <= 6.0 * a:
-                    ex = _run_three_exits(i + 1, ep, up, sl_k, max_hold=200, immediate_trail=True)
+                    ex = _run_exits(i + 1, ep, up, sl_k, max_hold=200, immediate_trail=True)
                     if ex:
                         last_raw["dbl_ichi"] = ex["kumo_trail"][1]
                         _push("dbl_ichi", ts_in, up, ep, ex)
@@ -467,7 +387,7 @@ def _extract_symbol_tf_trades(
         c5 = 1 if l5 else (-1 if s5 else 0)
         if c5 != 0 and c5 != prev_all5 and ts_in > last_raw["all5_align"]:
             sl20 = (ep - 2.0 * a) if c5 == 1 else (ep + 2.0 * a)
-            ex = _run_three_exits(i + 1, ep, c5 == 1, sl20, max_hold=200, be_at_r=1.0, immediate_trail=True)
+            ex = _run_exits(i + 1, ep, c5 == 1, sl20, max_hold=200, be_at_r=1.0, immediate_trail=True)
             if ex:
                 last_raw["all5_align"] = ex["kumo_trail"][1]
                 _push("all5_align", ts_in, c5 == 1, ep, ex)
@@ -478,7 +398,7 @@ def _extract_symbol_tf_trades(
             sl_k = (lo_k - 0.1 * a) if is_long else (hi_k + 0.1 * a)
             risk_k = abs(ep - sl_k)
             if ((is_long and sl_k < ep) or ((not is_long) and sl_k > ep)) and 0.3 * a <= risk_k <= 6.0 * a:
-                ex = _run_three_exits(i + 1, ep, is_long, sl_k, max_hold=200, immediate_trail=True)
+                ex = _run_exits(i + 1, ep, is_long, sl_k, max_hold=200, immediate_trail=True)
                 if ex:
                     last_raw["double_pinch"] = ex["kumo_trail"][1]
                     _push("double_pinch", ts_in, is_long, ep, ex)
@@ -525,16 +445,14 @@ def run_equity_builder(tfs: tuple[str, ...] = NATIVE_TFS) -> dict[str, Any]:
             "markets": ["crypto", "forex", "commodity", "index"],
             "assets": [s for _, _, s in assets],
             "assetMarkets": asset_markets,
-            "setups": ["dbl_ichi", "all5_align", "double_pinch", "kumobo_base", "kumobo_mid", "futsqueeze", "futtwist", "combined", "proj_tips", "bermuda", "flats"],
-            "exits": ["kumo_trail", "kijun_trail", "fixed_1_2"],
+            "setups": ["dbl_ichi", "all5_align", "double_pinch", "kumobo_base", "kumobo_mid", "futsqueeze", "futtwist", "flats"],
+            "exits": ["2stage_near_4r", "kumo_trail", "kumo_near", "kijun_trail"],
             "tfs": ["15m", "1h", "4h", "1d", "1w"],
-            "feeNote": "Market-realistic round-trip fees: crypto 0.08% · forex 0.01% · commodity/index 0.02% · non-overlapping per symbol/TF",
+            "feeNote": "Market-realistic round-trip fees: crypto 0.08% · forex 0.01% · commodity/index 0.02% · KumoBO SL=2.0 ATR · Pruned bermuda/proj_tips/fixed_1_2 (Exp 26)",
             "trades": tf_trades,
         }
         out = equity_report_path(tf)
         out.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
-        if tf == "4h":
-            equity_report_path("default").write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
         sz_kb = round(out.stat().st_size / 1024, 1)
         print(f"[equity:{tf:3s}] saved {len(tf_trades):6d} trades -> {out.name} ({sz_kb:7.1f} KB, {time.perf_counter()-t_tf:.1f}s)", flush=True)
         summary[tf] = {"trades": len(tf_trades), "sizeKb": sz_kb}

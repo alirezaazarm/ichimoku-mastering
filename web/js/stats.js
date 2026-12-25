@@ -30,12 +30,9 @@
     ["kumobo_mid", "KumoBO Low-DD"],
     ["futsqueeze", "FutSqueeze"],
     ["futtwist", "FutTwist"],
-    ["combined", "Combined"],
-    ["proj_tips", "Proj Tips ★"],
-    ["bermuda", "Bermuda"],
-    ["flats", "Flats (SpanB ★)"],
+    ["flats", "Flats (SpanB)"],
   ];
-  const COMPARE_SETUPS = SETUP_LIST.map(([k]) => k).filter((k) => k !== "combined");
+  const COMPARE_SETUPS = SETUP_LIST.map(([k]) => k);
   const SETUP_LABEL = Object.fromEntries(SETUP_LIST);
   const SETUP_SHORT = {
     dbl_ichi: "DblIchi",
@@ -45,15 +42,13 @@
     kumobo_mid: "KumoDD",
     futsqueeze: "Squeeze",
     futtwist: "Twist",
-    combined: "Combined",
-    proj_tips: "Tip",
-    bermuda: "Bermuda",
     flats: "Flat",
   };
   const EXIT_LIST = [
-    ["kumo_trail", "Kumo Trail"],
+    ["2stage_near_4r", "2-Stage @4R ★"],
+    ["kumo_trail", "Kumo Far"],
+    ["kumo_near", "Kumo Near"],
     ["kijun_trail", "Kijun Trail"],
-    ["fixed_1_2", "Fixed 1:2"],
   ];
   const EXIT_LABEL = Object.fromEntries(EXIT_LIST);
 
@@ -65,12 +60,14 @@
   let eqScale = "comp"; // "comp" | "fix" | "r"
   let ddMode = "abs"; // "abs" (vs Start $) | "rel" (Peak-to-Trough)
   let overlapMode = "per_symbol"; // "per_symbol" (1/Pair) | "per_tf" (Per TF)
+  let eqMaxOpen = 0; // 0 = unlimited, or 3 | 5 | 8 simultaneous open positions across all 24 pairs
+  let eqNoShortIdx = false; // true = block SHORT trades on stock indices (SPX500, NDX100, US30, DE40, UK100)
 
   // Equity tab state (Portfolio OR HTF->LTF mode!)
   let eqMarket = "ALL";
   let eqCoin = "ALL";
   let eqSetup = "kumobo_base";
-  let eqExit = "kumo_trail";
+  let eqExit = "2stage_near_4r";
   let eqTfs = new Set(["4h", "1w"]); // #1 ALL-TIME 1/Pair winner (Fl R/DD 40.5)!
   let eqMtfPair = "4h->1h";
   let eqMtfSig = "kumobo_base";
@@ -148,9 +145,9 @@
     mk_index: "میانگین R در بازار شاخص‌های سهام (۵ شاخص، کارمزد 0.02%).",
   };
   const MTF_PAIRS_ALL = ["1w->1d", "1w->4h", "1w->1h", "1w->15m", "1d->4h", "1d->1h", "1d->15m", "4h->1h", "4h->15m", "1h->15m"];
-  const MTF_SIGS_ALL = ["kumobo_base", "futsqueeze", "futtwist", "dbl_ichi", "all5_align", "double_pinch", "bermuda", "proj_tips", "flats"];
+  const MTF_SIGS_ALL = ["kumobo_base", "futsqueeze", "futtwist", "dbl_ichi", "all5_align", "double_pinch", "flats"];
   const MTF_TRIGS_ALL = ["kumobo", "tk_cross", "kijun_rec", "dbl_ichi", "all5"];
-  const MTF_EXITS_ALL = ["kumo_cloud", "kumo_15"];
+  const MTF_EXITS_ALL = ["kumo_cloud", "kumo_15", "2stage_20"];
   const mtfEqKey = () => `${eqMtfPair}|${eqMtfSig}|${eqMtfTrig}|${eqMtfExit}`;
 
   function thWithTip(label, tipKey, extraAttrs = "", cls = "", align = "") {
@@ -351,14 +348,22 @@
     };
   }
 
-  function _dedupeByMode(filtered, perSymbol) {
-    filtered.sort((a, b) => a.t - b.t || (a.kind === "bermuda" ? -1 : 1));
+  function _dedupeByMode(filtered, perSymbol, maxOpenCap = 0) {
+    filtered.sort((a, b) => a.t - b.t);
     const lastExit = {};
+    const activeExits = []; // sorted or scanned list of currently open trade exit timestamps
     const out = [];
     for (let i = 0; i < filtered.length; i++) {
       const tr = filtered[i];
       const key = perSymbol ? tr.sym : `${tr.sym}|${tr.tf}`;
       if (tr.t <= (lastExit[key] || -1)) continue;
+      if (maxOpenCap > 0) {
+        for (let j = activeExits.length - 1; j >= 0; j--) {
+          if (activeExits[j] <= tr.t) activeExits.splice(j, 1);
+        }
+        if (activeExits.length >= maxOpenCap) continue;
+        activeExits.push(tr.exT);
+      }
       lastExit[key] = tr.exT;
       out.push(tr);
     }
@@ -375,6 +380,7 @@
         const t = payload.trades[i];
         if (eqMarket !== "ALL" && (t.m || "crypto") !== eqMarket) continue;
         if (eqCoin !== "ALL" && t.s !== eqCoin) continue;
+        if (eqNoShortIdx && t.m === "index" && t.d !== 1) continue;
         const ex = t.e[eqMtfExit];
         if (!ex) continue;
         out.push({
@@ -383,7 +389,7 @@
           maeR: ex.length > 3 ? Number(ex[3]) : Math.min(0, Number(ex[0])),
         });
       }
-      return _dedupeByMode(out, true);
+      return _dedupeByMode(out, true, eqMaxOpen);
     }
     const merged = [];
     for (const tf of NATIVE_TFS) {
@@ -395,11 +401,8 @@
         const t = raw[i];
         if (eqMarket !== "ALL" && (t.m || "crypto") !== eqMarket) continue;
         if (eqCoin !== "ALL" && t.s !== eqCoin) continue;
-        if (eqSetup === "combined") {
-          if (t.k !== "kumobo_base" && t.k !== "proj_tips" && t.k !== "bermuda") continue;
-        } else if (t.k !== eqSetup) {
-          continue;
-        }
+        if (eqNoShortIdx && t.m === "index" && t.d !== 1) continue;
+        if (t.k !== eqSetup) continue;
         const ex = t.e[eqExit];
         if (!ex) continue;
         merged.push({
@@ -409,7 +412,7 @@
         });
       }
     }
-    return _dedupeByMode(merged, overlapMode === "per_symbol");
+    return _dedupeByMode(merged, overlapMode === "per_symbol", eqMaxOpen);
   }
 
   function _activeMonths(trades) {
@@ -636,6 +639,11 @@
         <button type="button" class="rs-chip ${ddMode === "abs" ? "active" : ""}" data-dd-mode="abs" title="Absolute Drawdown below initial balance (MT4/MT5 / Prop style)">vs Start $</button>
         <button type="button" class="rs-chip ${ddMode === "rel" ? "active" : ""}" data-dd-mode="rel" title="Relative Peak-to-Trough Drawdown">Peak→Low</button>
       </div>
+      <span class="eq-ctrl-lbl eq-spacer">Max Open</span>
+      <div class="rs-sym-group">
+        ${[[0, "∞"], [3, "3"], [5, "5"], [8, "8"]].map(([v, l]) => `<button type="button" class="rs-chip ${eqMaxOpen === v ? "active" : ""}" data-eq-maxopen="${v}" title="Cap max simultaneous open trades across 24 assets">${l}</button>`).join("")}
+      </div>
+      <button type="button" class="rs-chip eq-spacer ${eqNoShortIdx ? "active" : ""}" id="eqNoShortIdxBtn" title="Skip SHORT trades on stock indices (SPX500, NDX100, US30, DE40, UK100)">Idx Short: ${eqNoShortIdx ? "Off" : "On"}</button>
     `;
   }
 
@@ -1433,8 +1441,6 @@
     dbl_ichi: "DblIchi",
     all5_align: "All-5",
     double_pinch: "DblPinch",
-    bermuda: "Bermuda",
-    proj_tips: "ProjTip",
     flats: "SpanB Flat",
   };
   const MTF_TRIG_LBL = {
@@ -1447,6 +1453,7 @@
   const MTF_EXIT_LBL = {
     kumo_15: "Kumo SL=1.5",
     kumo_cloud: "Kumo Cloud",
+    "2stage_20": "2-Stage SL=2.0 ★",
   };
 
   function renderMtf(container) {
@@ -1678,12 +1685,13 @@
             overlap: "per_symbol",
             year: eqYear,
             month: eqMonth,
+            idxLongOnly: eqNoShortIdx,
           });
         } else {
           const tfs = NATIVE_TFS.filter((t) => eqTfs.has(t));
           App.openChartWithSetup({
             mode: "portfolio",
-            label: `${SETUP_LABEL[eqSetup] || eqSetup} · ${tfs.join("+")}${pTag}`,
+            label: `${SETUP_LABEL[eqSetup] || eqSetup} · ${tfs.join("+")}${pTag}${eqNoShortIdx ? " · NoIdxS" : ""}`,
             marketFilter: eqMarket,
             assetFilter: eqCoin,
             setup: eqSetup,
@@ -1692,6 +1700,7 @@
             overlap: overlapMode,
             year: eqYear,
             month: eqMonth,
+            idxLongOnly: eqNoShortIdx,
           });
         }
       });
@@ -1762,6 +1771,19 @@
         renderActive(container);
       });
     });
+    container.querySelectorAll("[data-eq-maxopen]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        eqMaxOpen = Number(btn.getAttribute("data-eq-maxopen")) || 0;
+        renderActive(container);
+      });
+    });
+    const idxBtn = container.querySelector("#eqNoShortIdxBtn");
+    if (idxBtn) {
+      idxBtn.addEventListener("click", () => {
+        eqNoShortIdx = !eqNoShortIdx;
+        renderActive(container);
+      });
+    }
     container.querySelectorAll("[data-ov-mode]").forEach((btn) => {
       btn.addEventListener("click", () => {
         overlapMode = btn.getAttribute("data-ov-mode");
