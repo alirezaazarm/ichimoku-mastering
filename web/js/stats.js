@@ -61,6 +61,8 @@
   let cmpMarket = "ALL";
   let cmpCoin = "ALL";
   let cmpTfScope = "ALL"; // "ALL" | "15m" | "1h" | "4h" | "1d" | "1w"
+  let cmpFromYear = "ALL"; // "ALL" | "2011".."2026"
+  let cmpToYear = "ALL"; // "ALL" | "2011".."2026"
   let cmpMinTrades = 30;
   let cmpSortKey = "rDd";
   let cmpSortDir = "desc"; // "asc" | "desc"
@@ -723,9 +725,36 @@
     }
   }
 
+  function _getCompareYears() {
+    const tfs = cmpTfScope === "ALL" ? NATIVE_TFS : [cmpTfScope];
+    const yrSet = new Set();
+    for (const tf of tfs) {
+      const payload = eqCache[tf];
+      if (!payload || !payload.trades) continue;
+      const raw = payload.trades;
+      for (let i = 0; i < raw.length; i++) {
+        const t = raw[i];
+        if (cmpMarket !== "ALL" && (t.m || "crypto") !== cmpMarket) continue;
+        if (cmpCoin !== "ALL" && t.s !== cmpCoin) continue;
+        yrSet.add(new Date(t.t * 1000).getUTCFullYear());
+      }
+    }
+    return Array.from(yrSet).sort((a, b) => b - a);
+  }
+
+  function _cmpYearLabel() {
+    if (cmpFromYear === "ALL" && cmpToYear === "ALL") return "All Years";
+    if (cmpFromYear === cmpToYear) return cmpFromYear;
+    if (cmpFromYear === "ALL") return `≤ ${cmpToYear}`;
+    if (cmpToYear === "ALL") return `${cmpFromYear}+`;
+    return `${cmpFromYear}–${cmpToYear}`;
+  }
+
   function _computeCompareRows() {
     const tfs = cmpTfScope === "ALL" ? NATIVE_TFS : [cmpTfScope];
-    const cacheKey = [cmpMarket, cmpCoin, cmpTfScope, eqStartBal, eqRiskPct, eqScale].join("|");
+    const fromY = cmpFromYear === "ALL" ? -Infinity : Number(cmpFromYear);
+    const toY = cmpToYear === "ALL" ? Infinity : Number(cmpToYear);
+    const cacheKey = [cmpMarket, cmpCoin, cmpTfScope, cmpFromYear, cmpToYear, eqStartBal, eqRiskPct, eqScale].join("|");
     if (cacheKey === cmpCacheKey && cmpRowsCache.length) return cmpRowsCache;
 
     const rows = [];
@@ -735,7 +764,13 @@
       const raw = payload.trades;
       for (const setup of COMPARE_SETUPS) {
         for (const [exitMode] of EXIT_LIST) {
-          const trades = _filterAndDedupe(raw, cmpMarket, cmpCoin, setup, exitMode, null);
+          const deduped = _filterAndDedupe(raw, cmpMarket, cmpCoin, setup, exitMode, null);
+          const trades = (fromY === -Infinity && toY === Infinity)
+            ? deduped
+            : deduped.filter((tr) => {
+              const yr = new Date(tr.t * 1000).getUTCFullYear();
+              return yr >= fromY && yr <= toY;
+            });
           if (!trades.length) continue;
           const m = _calcMetrics(trades);
           const months = _activeMonths(trades);
@@ -798,6 +833,25 @@
     const minBtns = [10, 30, 100]
       .map((mn) => `<button type="button" class="rs-chip ${cmpMinTrades === mn ? "active" : ""}" data-cmp-min="${mn}">≥${mn}</button>`)
       .join("");
+    const cmpYears = _getCompareYears();
+    if (cmpFromYear !== "ALL" && cmpYears.length && !cmpYears.includes(Number(cmpFromYear))) cmpFromYear = "ALL";
+    if (cmpToYear !== "ALL" && cmpYears.length && !cmpYears.includes(Number(cmpToYear))) cmpToYear = "ALL";
+    const fromOpts = `<option value="ALL"${cmpFromYear === "ALL" ? " selected" : ""}>From: All</option>` +
+      cmpYears.slice().reverse().map((y) => `<option value="${y}"${cmpFromYear === String(y) ? " selected" : ""}>${y}</option>`).join("");
+    const toOpts = `<option value="ALL"${cmpToYear === "ALL" ? " selected" : ""}>To: All</option>` +
+      cmpYears.map((y) => `<option value="${y}"${cmpToYear === String(y) ? " selected" : ""}>${y}</option>`).join("");
+    const periodTag = _cmpYearLabel();
+    const hasYearFilter = cmpFromYear !== "ALL" || cmpToYear !== "ALL";
+    const quickYrBtns = [
+      ["ALL", "ALL", "All"],
+      ...(cmpYears.includes(2022) ? [["2022", "ALL", "2022+"]] : []),
+      ...(cmpYears.includes(2024) ? [["2024", "2024", "2024"]] : []),
+      ...(cmpYears.includes(2025) ? [["2025", "2025", "2025"]] : []),
+      ...(cmpYears.includes(2026) ? [["2026", "2026", "2026"]] : []),
+    ].map(([fy, ty, lbl]) => {
+      const act = cmpFromYear === fy && cmpToYear === ty;
+      return `<button type="button" class="rs-chip ${act ? "active" : ""}" data-cmp-yr-preset="${fy}|${ty}">${lbl}</button>`;
+    }).join("");
 
     const controlsHtml = `
       <div class="rs-panel eq-controls-panel">
@@ -808,6 +862,14 @@
         <div class="eq-ctrl-row">
           <span class="eq-ctrl-lbl">Pair</span>
           <div class="rs-sym-group eq-scroll-group">${coinBtns}</div>
+        </div>
+        <div class="eq-ctrl-row">
+          <span class="eq-ctrl-lbl">Years</span>
+          <div class="rs-sym-group eq-scroll-group">${quickYrBtns}</div>
+          <select id="cmpFromYearSel" class="eq-select cmp-yr-sel" aria-label="From year">${fromOpts}</select>
+          <span class="rs-muted cmp-yr-dash">–</span>
+          <select id="cmpToYearSel" class="eq-select cmp-yr-sel" aria-label="To year">${toOpts}</select>
+          ${hasYearFilter ? `<button type="button" class="eq-reset-btn" id="cmpYearReset">Reset</button>` : ""}
         </div>
         <div class="eq-ctrl-row eq-ctrl-row-wrap">
           <span class="eq-ctrl-lbl">TF</span>
@@ -904,7 +966,7 @@
 
       <div class="rs-kpi-grid">
         <div class="rs-kpi">
-          <div class="rs-kpi-k">Scope</div>
+          <div class="rs-kpi-k">Scope · ${periodTag}</div>
           <div class="rs-kpi-v">${scopeTxt}</div>
           <div class="rs-kpi-s">${filtered.length} / ${allRows.length} combos (≥${cmpMinTrades} trades)</div>
         </div>
@@ -927,7 +989,7 @@
 
       <div class="rs-panel">
         <div class="eq-panel-hdr">
-          <div class="rs-panel-title">Strategy Leaderboard · ${scopeTxt}</div>
+          <div class="rs-panel-title">Strategy Leaderboard · ${scopeTxt} · ${periodTag}</div>
           <span class="eq-panel-hint">Click header to sort · Tap row → Equity curve</span>
         </div>
         <div class="rs-table-scroll">
@@ -1043,6 +1105,46 @@
     container.querySelectorAll("[data-cmp-min]").forEach((btn) => {
       btn.addEventListener("click", () => { cmpMinTrades = Number(btn.getAttribute("data-cmp-min")) || 30; renderCompare(container); });
     });
+    container.querySelectorAll("[data-cmp-yr-preset]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const [fy, ty] = btn.getAttribute("data-cmp-yr-preset").split("|");
+        cmpFromYear = fy;
+        cmpToYear = ty;
+        cmpCacheKey = "";
+        renderCompare(container);
+      });
+    });
+    const cFrom = container.querySelector("#cmpFromYearSel");
+    if (cFrom) {
+      cFrom.addEventListener("change", () => {
+        cmpFromYear = cFrom.value;
+        if (cmpFromYear !== "ALL" && cmpToYear !== "ALL" && Number(cmpFromYear) > Number(cmpToYear)) {
+          cmpToYear = cmpFromYear;
+        }
+        cmpCacheKey = "";
+        renderCompare(container);
+      });
+    }
+    const cTo = container.querySelector("#cmpToYearSel");
+    if (cTo) {
+      cTo.addEventListener("change", () => {
+        cmpToYear = cTo.value;
+        if (cmpFromYear !== "ALL" && cmpToYear !== "ALL" && Number(cmpToYear) < Number(cmpFromYear)) {
+          cmpFromYear = cmpToYear;
+        }
+        cmpCacheKey = "";
+        renderCompare(container);
+      });
+    }
+    const cRst = container.querySelector("#cmpYearReset");
+    if (cRst) {
+      cRst.addEventListener("click", () => {
+        cmpFromYear = "ALL";
+        cmpToYear = "ALL";
+        cmpCacheKey = "";
+        renderCompare(container);
+      });
+    }
     container.querySelectorAll("[data-cmp-sort]").forEach((th) => {
       th.addEventListener("click", () => {
         const key = th.getAttribute("data-cmp-sort");
@@ -1062,7 +1164,7 @@
         eqSetup = setup;
         eqTf = tf;
         eqExit = exit;
-        eqYear = "ALL";
+        eqYear = (cmpFromYear !== "ALL" && cmpFromYear === cmpToYear) ? cmpFromYear : "ALL";
         eqMonth = "ALL";
         activeTab = "equity";
         if (eqCache[tf]) {

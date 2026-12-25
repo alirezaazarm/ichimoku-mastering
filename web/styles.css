@@ -1575,6 +1575,8 @@ html, body {
   color: var(--text-hi);
 }
 .cmp-table tbody tr td { white-space: nowrap; }
+.cmp-yr-sel { flex-shrink: 0; }
+.cmp-yr-dash { flex-shrink: 0; font-family: var(--font-mono); font-size: 11px; }
 .eq-reset-btn {
   background: var(--accent-soft);
   border: 1px solid var(--accent);
