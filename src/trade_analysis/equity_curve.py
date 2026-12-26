@@ -128,6 +128,25 @@ def _extract_symbol_tf_trades(
     ind = _compute_ichimoku_and_atr(h_a, l_a, c_a)
     tk, kj, sa, sb, atr = ind["tenkan"], ind["kijun"], ind["span_a"], ind["span_b"], ind["atr"]
 
+    # Exp 30: O(n) WMA(200) macro-trend filter on 15m/1h/4h/1d (skip 1w: 200 wks = 4 yrs hurt 8/8 setups!)
+    wma200 = [math.nan] * n
+    if tf != "1w" and n >= 200:
+        w_p = 200
+        w_den = w_p * (w_p + 1) * 0.5
+        w_s = sum(c_a[:w_p])
+        w_ws = sum(c_a[j] * (j + 1) for j in range(w_p))
+        wma200[w_p - 1] = w_ws / w_den
+        for j in range(w_p, n):
+            w_ws = w_ws - w_s + c_a[j] * w_p
+            w_s = w_s - c_a[j - w_p] + c_a[j]
+            wma200[j] = w_ws / w_den
+
+    def _wma_ok(idx: int, is_long: bool) -> bool:
+        if tf == "1w":
+            return True
+        w = wma200[idx]
+        return math.isfinite(w) and ((c_a[idx] > w) if is_long else (c_a[idx] < w))
+
     sa_f = [math.nan] * m
     sb_f = [math.nan] * m
     for i in range(n):
@@ -232,6 +251,8 @@ def _extract_symbol_tf_trades(
             continue
         if h_ts and _htf_al(t_a[ei], is_long) != 1:
             continue
+        if not _wma_ok(ref, is_long):
+            continue
         ep = float(e["price"])
         sl = (ep - a) if is_long else (ep + a)
         ex = _run_exits(ei, ep, is_long, sl, max_hold=150)
@@ -290,22 +311,22 @@ def _extract_symbol_tf_trades(
                     pk_s = cs
             return flips <= 2
 
-        # 4a) UNIVERSAL 24-ASSET WINNER: KumoBO MID Base [0.5, 1.2) ATR (SL=1.5 ATR + No-Chop40 — Exp 27!)
-        if ksp != ks and 0.5 <= k_thick < 1.2 and ts_in > last_ex["kumobo_base"] and _no_chop40(i):
+        # 4a) UNIVERSAL 24-ASSET WINNER: KumoBO MID Base [0.5, 1.2) ATR (SL=1.5 ATR + No-Chop40 + WMA200 15m-1d)
+        if ksp != ks and 0.5 <= k_thick < 1.2 and ts_in > last_ex["kumobo_base"] and _no_chop40(i) and _wma_ok(i, is_long):
             ex = _run_exits(i + 1, ep, is_long, sl15, max_hold=150)
             if ex:
                 last_ex["kumobo_base"] = ex["kumo_trail"][1]
                 _push("kumobo_base", ts_in, is_long, ep, ex)
 
-        # 4b) LOW-DD CRYPTO/COMBINED WINNER: KumoBO MID + FutKumo+ + SL=2.0 + BE@+1R
-        if ksp != ks and 0.5 <= k_thick < 1.2 and fut_al and ts_in > last_ex["kumobo_mid"]:
+        # 4b) LOW-DD CRYPTO/COMBINED WINNER: KumoBO MID + FutKumo+ + SL=2.0 + BE@+1R + WMA200 (15m-1d)
+        if ksp != ks and 0.5 <= k_thick < 1.2 and fut_al and ts_in > last_ex["kumobo_mid"] and _wma_ok(i, is_long):
             ex = _run_exits(i + 1, ep, is_long, sl20, max_hold=150, be_at_r=1.0)
             if ex:
                 last_ex["kumobo_mid"] = ex["kumo_trail"][1]
                 _push("kumobo_mid", ts_in, is_long, ep, ex)
 
-        # 4c) Future Kumo Squeeze < 0.35 ATR + Sanyaku == 3 + No-Chop40 (Exp 27!)
-        if pfthick >= 0.35 and fthick < 0.35 and ts_in > last_ex["futsqueeze"] and _no_chop40(i):
+        # 4c) Future Kumo Squeeze < 0.35 ATR + Sanyaku == 3 + No-Chop40 + WMA200 (15m-1d)
+        if pfthick >= 0.35 and fthick < 0.35 and ts_in > last_ex["futsqueeze"] and _no_chop40(i) and _wma_ok(i, is_long):
             tk_al = (tk[i] > kj[i]) if is_long else (tk[i] < kj[i])
             ch_al = (c_a[i] > h_a[i - disp]) if is_long else (c_a[i] < l_a[i - disp])
             if tk_al and ch_al:
@@ -314,10 +335,10 @@ def _extract_symbol_tf_trades(
                     last_ex["futsqueeze"] = ex["kumo_trail"][1]
                     _push("futsqueeze", ts_in, is_long, ep, ex)
 
-        # 4d) Future Kumo Twist + Price Outside Cloud (kj_slope reverted after 5-TF check: hurt 1h/1d/1w!)
+        # 4d) Future Kumo Twist + Price Outside Cloud + WMA200 (15m-1d, Exp 30!)
         tw_up = pfsa <= pfsb and fsa > fsb and ks == 1
         tw_dn = pfsa >= pfsb and fsa < fsb and ks == -1
-        if (tw_up or tw_dn) and ts_in > last_ex["futtwist"]:
+        if (tw_up or tw_dn) and ts_in > last_ex["futtwist"] and _wma_ok(i, is_long):
             ex = _run_exits(i + 1, ep, is_long, sl15, max_hold=150)
             if ex:
                 last_ex["futtwist"] = ex["kumo_trail"][1]
@@ -384,8 +405,8 @@ def _extract_symbol_tf_trades(
             up = c_a[i - 1] <= sb2_disp[i - 1] and c_a[i] > sb2_disp[i] and ks == 1
             dn = c_a[i - 1] >= sb2_disp[i - 1] and c_a[i] < sb2_disp[i] and ks == -1
             if up or dn:
-                htf_ok = True
-                if tf == "1d" and h_ts and _htf_al(ts_in, up) == -1:
+                htf_ok = _wma_ok(i, up)
+                if htf_ok and tf == "1d" and h_ts and _htf_al(ts_in, up) == -1:
                     htf_ok = False
                 if htf_ok:
                     sl_k = (lo_k - 0.1 * a) if up else (hi_k + 0.1 * a)
@@ -400,7 +421,7 @@ def _extract_symbol_tf_trades(
         l5 = (ks == 1 and tk[i] > kj[i] and c_a[i] > tk[i] and fsa > fsb and c_a[i] > h_a[i - disp] and math.isfinite(sa[i - disp]) and math.isfinite(sb[i - disp]) and c_a[i] > max(sa[i - disp], sb[i - disp]))
         s5 = (ks == -1 and tk[i] < kj[i] and c_a[i] < tk[i] and fsa < fsb and c_a[i] < l_a[i - disp] and math.isfinite(sa[i - disp]) and math.isfinite(sb[i - disp]) and c_a[i] < min(sa[i - disp], sb[i - disp]))
         c5 = 1 if l5 else (-1 if s5 else 0)
-        if c5 != 0 and c5 != prev_all5 and ts_in > last_raw["all5_align"]:
+        if c5 != 0 and c5 != prev_all5 and ts_in > last_raw["all5_align"] and _wma_ok(i, c5 == 1):
             sl20 = (ep - 2.0 * a) if c5 == 1 else (ep + 2.0 * a)
             ex = _run_exits(i + 1, ep, c5 == 1, sl20, max_hold=200, be_at_r=1.0, immediate_trail=True)
             if ex:
@@ -408,8 +429,8 @@ def _extract_symbol_tf_trades(
                 _push("all5_align", ts_in, c5 == 1, ep, ex)
         prev_all5 = c5
 
-        # 5c) Double Pinch (current + future cloud < 0.45 ATR, all 4 markets green on 1d!)
-        if ksp != ks and k_th < 0.45 and f_th < 0.45 and ts_in > last_raw["double_pinch"]:
+        # 5c) Double Pinch (current + future cloud < 0.45 ATR + WMA200 15m-1d)
+        if ksp != ks and k_th < 0.45 and f_th < 0.45 and ts_in > last_raw["double_pinch"] and _wma_ok(i, is_long):
             sl_k = (lo_k - 0.1 * a) if is_long else (hi_k + 0.1 * a)
             risk_k = abs(ep - sl_k)
             if ((is_long and sl_k < ep) or ((not is_long) and sl_k > ep)) and 0.3 * a <= risk_k <= 6.0 * a:
@@ -463,7 +484,7 @@ def run_equity_builder(tfs: tuple[str, ...] = NATIVE_TFS) -> dict[str, Any]:
             "setups": ["dbl_ichi", "all5_align", "double_pinch", "kumobo_base", "kumobo_mid", "futsqueeze", "futtwist", "flats"],
             "exits": ["2stage_near_4r", "kumo_trail", "kumo_near", "kijun_trail"],
             "tfs": ["15m", "1h", "4h", "1d", "1w"],
-            "feeNote": "Crypto 0.08% · Forex 0.01% · Cmd/Idx 0.02% · Pure-Ichimoku filters: No-Chop40 (KumoBO/Squeeze), 1wNonOpp (1d DblIchi) · SL=1.5 ATR (Exp 27)",
+            "feeNote": "Crypto 0.08% · Forex 0.01% · Cmd/Idx 0.02% · No-Chop40 (KumoBO/Squeeze), 1wNonOpp (1d DblIchi), WMA(200) macro filter (15m–1d) · SL=1.5 ATR (Exp 30)",
             "trades": tf_trades,
         }
         out = equity_report_path(tf)
