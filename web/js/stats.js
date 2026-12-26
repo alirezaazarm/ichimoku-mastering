@@ -23,32 +23,28 @@
   })();
 
   const SETUP_LIST = [
-    ["dbl_ichi", "Dbl Ichi ★"],
+    ["tk_cross_kumo", "Sanyaku (TK) ★"],
+    ["futsqueeze", "FutSqueeze ★"],
+    ["futtwist", "FutTwist ★"],
     ["all5_align", "All-5 Align ★"],
-    ["double_pinch", "Dbl Pinch"],
-    ["kumobo_base", "KumoBO Base ★"],
-    ["kumobo_mid", "KumoBO Low-DD"],
-    ["futsqueeze", "FutSqueeze"],
-    ["futtwist", "FutTwist"],
-    ["flats", "Flats (SpanB)"],
+    ["dbl_ichi", "Dbl Ichi ★"],
+    ["kumobo_base", "KumoBO Base"],
   ];
   const COMPARE_SETUPS = SETUP_LIST.map(([k]) => k);
   const SETUP_LABEL = Object.fromEntries(SETUP_LIST);
   const SETUP_SHORT = {
-    dbl_ichi: "DblIchi",
-    all5_align: "All5",
-    double_pinch: "Pinch",
-    kumobo_base: "KumoBO*",
-    kumobo_mid: "KumoDD",
-    futsqueeze: "Squeeze",
-    futtwist: "Twist",
-    flats: "Flat",
+    tk_cross_kumo: "TK-Kumo*",
+    futsqueeze: "Squeeze*",
+    futtwist: "Twist*",
+    all5_align: "All5*",
+    dbl_ichi: "DblIchi*",
+    kumobo_base: "KumoBO",
   };
   const EXIT_LIST = [
-    ["kumo_trail", "Kumo Far ★"],
-    ["2stage_near_4r", "2-Stage @4R"],
+    ["2stage_near_4r", "2-Stage @4R ★"],
+    ["wma100_trail", "WMA100 (1d) ★"],
+    ["kumo_trail", "Kumo Far"],
     ["kumo_near", "Kumo Near"],
-    ["kijun_trail", "Kijun Trail"],
   ];
   const EXIT_LABEL = Object.fromEntries(EXIT_LIST);
 
@@ -61,14 +57,14 @@
   let ddMode = "abs"; // "abs" (vs Start $) | "rel" (Peak-to-Trough)
   let overlapMode = "per_symbol"; // "per_symbol" (1/Pair) | "per_tf" (Per TF)
   let eqMaxOpen = 0; // 0 = unlimited, or 3 | 5 | 8 simultaneous open positions across all 24 pairs
-  let eqNoShortIdx = false; // true = block SHORT trades on stock indices (SPX500, NDX100, US30, DE40, UK100)
+  let eqNoShortIdx = true; // Exp 31: Index Shorts consistently lose across every setup -> default OFF!
 
   // Equity tab state (Portfolio OR HTF->LTF mode!)
   let eqMarket = "ALL";
   let eqCoin = "ALL";
-  let eqSetup = "kumobo_base";
-  let eqExit = "kumo_trail";
-  let eqTfs = new Set(["4h", "1w"]); // #1 ALL-TIME 1/Pair winner (Fl R/DD 40.5)!
+  let eqSetup = "futsqueeze";
+  let eqExit = "2stage_near_4r";
+  let eqTfs = new Set(["1d"]); // Exp 31 #1 outlier-proof champ: c10=+0.836R, 4/4 mkts, 7/7 yrs!
   let eqMtfPair = "4h->1h";
   let eqMtfSig = "kumobo_base";
   let eqMtfTrig = "all5";

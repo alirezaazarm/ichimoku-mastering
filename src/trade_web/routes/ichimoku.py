@@ -336,7 +336,7 @@ def get_positions_from_equity(
                     continue
                 if market_filter != "ALL" and tr.get("m", "crypto") != market_filter:
                     continue
-                if setup not in ("dbl_ichi", "all5_align", "double_pinch", "kumobo_base", "kumobo_mid", "futsqueeze", "futtwist", "flats"):
+                if setup not in ("tk_cross_kumo", "futsqueeze", "futtwist", "all5_align", "dbl_ichi", "kumobo_base"):
                     continue
                 if tr["k"] != setup:
                     continue

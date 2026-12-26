@@ -29,7 +29,23 @@ from trade_ichimoku import extract_bermudas, extract_events
 from trade_web.config import DATA_DIR, TIMEFRAMES
 
 EVENTS_DIR = DATA_DIR / "events"
-EXIT_MODES = ("kumo_trail", "2stage_near_4r", "kumo_near", "kijun_trail", "tenkan_trail", "bermuda_tp", "fixed_1_2")
+EXIT_MODES = ("wma100_trail", "kumo_trail", "2stage_near_4r", "kumo_near", "kijun_trail", "tenkan_trail", "bermuda_tp", "fixed_1_2")
+
+
+def _compute_wma_series(closes: list[float], period: int = 100) -> list[float]:
+    n = len(closes)
+    out = [math.nan] * n
+    if n < period:
+        return out
+    den = period * (period + 1) * 0.5
+    s = sum(closes[:period])
+    ws = sum(closes[j] * (j + 1) for j in range(period))
+    out[period - 1] = ws / den
+    for j in range(period, n):
+        ws = ws - s + closes[j] * period
+        s = s - closes[j - period] + closes[j]
+        out[j] = ws / den
+    return out
 
 
 def _compute_kumo_closed(
@@ -156,6 +172,8 @@ def simulate_position(
     record_trail: bool = False,
     be_at_r: float | None = None,
     immediate_trail: bool = False,
+    max_gap_sec: int | None = None,
+    jump_guard_pct: float | None = None,
 ) -> dict[str, Any] | None:
     """Simulate ONE limit-entry position bar-by-bar with strictly causal trailing SL.
 
@@ -193,7 +211,13 @@ def simulate_position(
     mae_r = 0.0  # worst floating adverse excursion in R (<= 0) while position is open!
     peak_fav_r = 0.0  # best favorable excursion in R (used by 2stage_near_4r!)
 
+    wma100_arr = ind.get("wma100")
+    if exit_mode == "wma100_trail" and wma100_arr is None:
+        wma100_arr = _compute_wma_series(closes, 100)
+
     # Conservative check on entry bar itself: adverse SL check ONLY (no free TP on entry bar!)
+    if closes[entry_idx] <= 0 or lows[entry_idx] <= 0:
+        return None
     if (is_long and lows[entry_idx] <= cur_sl) or ((not is_long) and highs[entry_idx] >= cur_sl):
         exit_idx = entry_idx
         exit_price = cur_sl
@@ -205,6 +229,15 @@ def simulate_position(
         if adv_e < mae_r:
             mae_r = adv_e
         for i in range(entry_idx + 1, end_idx + 1):
+            # Continuity & bad-tick guard: exit cleanly at bar i-1 before any data gap / non-positive / huge jump
+            if (max_gap_sec is not None and (times[i] - times[i - 1]) > max_gap_sec) or closes[i] <= 0 or lows[i] <= 0:
+                exit_idx = i - 1
+                exit_price = closes[i - 1]
+                break
+            if jump_guard_pct is not None and closes[i - 1] > 0 and abs(closes[i] / closes[i - 1] - 1.0) > jump_guard_pct:
+                exit_idx = i - 1
+                exit_price = closes[i - 1]
+                break
             h = highs[i]
             l = lows[i]
             # 1) Check current active SL FIRST (conservative)
@@ -242,12 +275,16 @@ def simulate_position(
                     cur_sl = entry_price
                     if record_trail:
                         trail_pts.append([int(times[i]), round(float(cur_sl), 6)])
-            if exit_mode in ("kumo_trail", "2stage_near_4r", "kumo_near", "kijun_trail", "tenkan_trail"):
+            if exit_mode in ("wma100_trail", "kumo_trail", "2stage_near_4r", "kumo_near", "kijun_trail", "tenkan_trail"):
                 if fav_close >= 1.0 * atr_ref:
                     activated_trail = True
                 if activated_trail:
                     cand = math.nan
-                    if exit_mode == "kumo_trail":
+                    if exit_mode == "wma100_trail":
+                        wv = wma100_arr[i] if wma100_arr is not None else math.nan
+                        if math.isfinite(wv):
+                            cand = (wv - 0.1 * atr_ref) if is_long else (wv + 0.1 * atr_ref)
+                    elif exit_mode == "kumo_trail":
                         sa = ind["span_a"][i]
                         sb = ind["span_b"][i]
                         if math.isfinite(sa) and math.isfinite(sb):
